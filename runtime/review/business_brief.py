@@ -824,6 +824,10 @@ def build_business_brief(
     _shown_groups: dict[Any, str] = {}
     for e in appendix:
         owner = getattr(e, "_item")
+        if e.mode == "선택 시 추가":
+            # 사업부가 넣을지 정하는 선택 문장(위치 미정) — 설계상 변경추적본에 넣지 않는다. 반영 대상이 아니므로
+            # '파일 미반영' 으로 판정해 전달본을 막으면 안 된다(2026-12-01 실측: 검토의견서 생성 불가).
+            continue
         src_id = getattr(e, "_src", None)
         rep = applied_by_id.get(src_id) if src_id else None
         rep = rep or next((applied_by_id[s] for s in owner.sources if s in applied_by_id), None)

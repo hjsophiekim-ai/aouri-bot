@@ -107,6 +107,18 @@ class BriefRulesTest(unittest.TestCase):
         self.assertEqual(b.appendix[0].mode, "선택 시 추가")
         self.assertEqual(b.requests[0].items, ["쟁점 1"])
 
+    def test_optional_proposed_sentence_does_not_block_delivery(self) -> None:
+        """선택 문장(위치 미정)은 변경추적본 반영 대상이 아니다 — apply_report 가 있어도 '파일 미반영' 으로 전달본을
+        막지 않는다(2026-12-01 실측: '사업팀 전달본 보류 … 위치 미정 — 업무 범위 조항 또는 부속합의서' 로 생성 불가)."""
+        cov = [{"issue_id": "answer_subcontracting", "normalized_issue": "제3자 수행 통제", "matched_finding_ids": [],
+                "direct_answer": "재위탁 문언이 없습니다. 업무 범위 조항에 아래 한 문장을 넣으면 충분합니다.",
+                "review_status": "사업부 결정 필요",
+                "proposed_clauses": ["상대방이 업무를 제3자에게 수행하게 하는 경우에도 그 책임은 상대방이 부담한다."]}]
+        b = self._brief([], user_review_coverage=cov, apply_report=[])
+        self.assertEqual(b.appendix[0].mode, "선택 시 추가")
+        self.assertNotEqual(b.appendix[0].applied, "제안만 있음·파일 미반영")
+        self.assertFalse(b.delivery_blocked, b.delivery_block_reasons)
+
     def test_answer_scoped_decision_is_not_blanket_acceptance(self) -> None:
         deal = {"active": True, "core_risks": [], "protections": [
             {"key": "parking_collateral", "label": "주차장 지분 담보가치", "path": "제14조",
