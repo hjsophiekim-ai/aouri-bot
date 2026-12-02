@@ -1405,7 +1405,8 @@ def _docx_run(p, text: str, *, bold: bool = False, color: str | None = None, str
     t.text = text
 
 
-def build_business_brief_docx(brief: BusinessBrief) -> bytes:
+def build_business_brief_docx(brief: BusinessBrief | None, *, sections: list[Any] | None = None, title: str | None = None) -> bytes:
+    """sections·title 을 주면 그 줄로 그린다 — 법무가 고쳐 승인한 판(legal_queue)을 같은 서식으로 내보낼 때."""
     import json
     import xml.etree.ElementTree as ET
 
@@ -1413,9 +1414,9 @@ def build_business_brief_docx(brief: BusinessBrief) -> bytes:
 
     doc = ET.Element(L._w("document"))
     body = ET.SubElement(doc, L._w("body"))
-    L._heading1(body, brief.title)
+    L._heading1(body, title if title is not None else brief.title)
     legend_done = False
-    for head, rows in brief_sections(brief):
+    for head, rows in (sections if sections is not None else brief_sections(brief)):
         L._blank(body)
         L._heading1(body, head)
         for style, text in rows:
@@ -1450,7 +1451,7 @@ def build_business_brief_docx(brief: BusinessBrief) -> bytes:
     return L.pack_document(doc)
 
 
-def build_business_brief_pdf(brief: BusinessBrief) -> bytes:
+def build_business_brief_pdf(brief: BusinessBrief | None, *, sections: list[Any] | None = None, title: str | None = None) -> bytes:
     import json
 
     from fpdf import FPDF
@@ -1462,9 +1463,9 @@ def build_business_brief_pdf(brief: BusinessBrief) -> bytes:
     pdf.set_auto_page_break(auto=True, margin=15)
     P._ensure_font(pdf)
     pdf.add_page()
-    P._heading(pdf, brief.title, size=14)
+    P._heading(pdf, title if title is not None else brief.title, size=14)
     legend_done = False
-    for head, rows in brief_sections(brief):
+    for head, rows in (sections if sections is not None else brief_sections(brief)):
         P._heading(pdf, head, size=12)
         for style, text in rows:
             if style == "h":

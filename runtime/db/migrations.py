@@ -169,6 +169,46 @@ MIGRATIONS: list[tuple[int, str]] = [
         CREATE INDEX IF NOT EXISTS idx_review_clause_clause_id ON review_clause_result(request_id, clause_id);
         """,
     ),
+    (
+        7,
+        # 법무 승인 대기열(2026-12-02) — 출력 품질 게이트·필수 검증에 걸려 사업팀 전달이 보류된 전달본.
+        # 법무가 문장을 고쳐 승인하면 그 판(approved_sections_json)이 사업팀 다운로드로 나간다.
+        # 쟁점 피드백 — 법무가 쟁점마다 맞음/틀림을 남긴다(평가 세트·개선의 근거).
+        """
+        CREATE TABLE IF NOT EXISTS brief_review_queue (
+          session_id TEXT PRIMARY KEY,
+          filename TEXT,
+          entity TEXT,
+          status TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          brief_fingerprint TEXT NOT NULL,
+          reasons_json TEXT NOT NULL,
+          gate_json TEXT,
+          title TEXT,
+          verdict TEXT,
+          sections_json TEXT NOT NULL,
+          approved_sections_json TEXT,
+          reviewer TEXT,
+          decided_at TEXT,
+          note TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_brief_queue_status ON brief_review_queue(status, updated_at);
+
+        CREATE TABLE IF NOT EXISTS issue_feedback (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          session_id TEXT NOT NULL,
+          brief_fingerprint TEXT,
+          item_no TEXT NOT NULL,
+          item_title TEXT,
+          verdict TEXT NOT NULL CHECK (verdict IN ('correct', 'incorrect')),
+          comment TEXT,
+          reviewer TEXT,
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_issue_feedback_session ON issue_feedback(session_id, item_no);
+        """,
+    ),
 ]
 
 

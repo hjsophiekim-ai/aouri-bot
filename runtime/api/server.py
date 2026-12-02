@@ -33,7 +33,33 @@ from runtime.questions.storage import (
     run_review_with_session_fast,
     save_answers,
 )
-from runtime.review.minimal_edit import apply_minimal_edit as _apply_minimal_edit
+
+def _queue_after_review(fn):
+    """검토가 끝날 때마다 보류된 사업팀 전달본을 법무 승인 대기열에 넣는다(2026-12-02) — 검토를 돌리는 모든 경로에 같이."""
+    import functools
+
+    @functools.wraps(fn)
+    def run(service, session_id, *args, **kwargs):
+        result = fn(service, session_id, *args, **kwargs)
+        try:
+            from runtime.review import legal_queue
+
+            meta = result.get("clause_meta") if isinstance(result, dict) else None
+            if isinstance(meta, dict) and (meta.get("business_brief_delivery") or {}).get("blocked"):
+                doc = load_session(session_id)
+                legal_queue.sync(str(session_id), meta, filename=str(((doc.get("input") or {}).get("filename")) or ""),
+                                 entity=str(doc.get("entity") or ""))
+        except Exception:  # noqa: BLE001 - 대기열 기록 실패가 검토 결과를 막지 않는다(다운로드 시 다시 기록한다)
+            pass
+        return result
+
+    return run
+
+
+run_review_with_session = _queue_after_review(run_review_with_session)
+run_review_with_session_fast = _queue_after_review(run_review_with_session_fast)
+
+from runtime.review.minimal_edit import apply_minimal_edit as _apply_minimal_edit  # noqa: E402
 from runtime.review.delivery_gate import (
     DeliveryReport,
     disclosure_rows as _delivery_disclosure_rows,
@@ -458,6 +484,11 @@ def create_handler(service: RuleQueryService):
                 _html_response(self, REVIEW_RESULTS_HTML)
                 return
 
+            if path == "/admin/legal-queue":
+                from runtime.admin.legal_queue_ui import LEGAL_QUEUE_HTML
+
+                _html_response(self, LEGAL_QUEUE_HTML)
+                return
             if path == "/admin/approval":
                 _html_response(self, APPROVAL_QUEUE_HTML)
                 return
@@ -731,6 +762,30 @@ def create_handler(service: RuleQueryService):
                 _json_response(self, HTTPStatus.OK, {"count": len(items), "items": items})
                 return
 
+            # ── 법무 승인 대기열·쟁점 피드백(2026-12-02) ──
+            if path == "/api/legal_queue":
+                from runtime.review import legal_queue as _lq
+
+                st = qs.get("status", [""])[0] or None
+                items = _lq.list_queue(st if st in _lq.STATUSES else None)
+                _json_response(self, HTTPStatus.OK, {"count": len(items), "items": items})
+                return
+            if path.startswith("/api/legal_queue/"):
+                from runtime.review import legal_queue as _lq
+
+                item = _lq.get(path.strip("/").split("/")[2])
+                if not item:
+                    _json_response(self, HTTPStatus.NOT_FOUND, {"error": "not found"})
+                    return
+                _json_response(self, HTTPStatus.OK, item)
+                return
+            if path == "/api/feedback":
+                from runtime.review import legal_queue as _lq
+
+                rows = _lq.list_feedback(qs.get("session_id", [""])[0] or None)
+                _json_response(self, HTTPStatus.OK, {"count": len(rows), "items": rows})
+                return
+
             if path.startswith("/api/approval_queue/"):
                 parts = path.strip("/").split("/")
                 if len(parts) == 3:
@@ -757,6 +812,9 @@ def create_handler(service: RuleQueryService):
                 return
             if parsed.path == "/api/ep/handoff":
                 self._handle_ep_handoff()
+                return
+            if parsed.path.startswith("/api/legal_queue/") or parsed.path == "/api/feedback":
+                self._handle_legal_queue_post(parsed.path)
                 return
             if parsed.path.startswith("/api/approval_queue/"):
                 self._handle_approval_post(parsed.path)
@@ -2962,11 +3020,31 @@ def create_handler(service: RuleQueryService):
                                 filename=str(((doc.get("input") or {}).get("filename")) or "") or (
                                     str(filename) if isinstance(filename, str) else None),
                             )
+                            # 법무 승인 대기열(2026-12-02): 이 판에 대한 법무 승인본이 있으면 그 판을 내보낸다.
+                            from runtime.review import legal_queue as _lq
+
+                            _approved = _lq.approved_sections(str(session_id), clause_meta) if session_id else None
+                            if _approved is not None:
+                                _title = str((clause_meta.get("business_brief") or {}).get("title") or _brief.title)
+                                doc_bytes = (_brief_pdf if _is_pdf else _brief_docx)(None, sections=_approved, title=_title)
+                                _binary_response(self, HTTPStatus.OK, doc_bytes, filename=f"aouribot_brief.{_out_ext}",
+                                                 content_type=_out_content_type)
+                                return
                             if getattr(_brief, "delivery_blocked", False):
-                                # 변경추적본 반영 실패·검증 미해결 상태로 사업팀에 내보내지 않는다 — 법무에게만 사유를 알린다(2026-11-27)
+                                # 변경추적본 반영 실패·검증 미해결·출력 품질 게이트 상태로 사업팀에 내보내지 않는다 —
+                                # 법무 승인 대기열에 넣고, 법무가 고쳐 승인하면 그 판이 나간다(2026-12-02).
                                 from runtime.review.delivery_docs import brief_delivery as _bd
 
-                                _json_response(self, HTTPStatus.CONFLICT, {"error": _bd(_brief)["message"], **_bd(_brief)})
+                                _q = _lq.sync(str(session_id), clause_meta,
+                                              filename=str(((doc.get("input") or {}).get("filename")) or ""),
+                                              entity=str(doc.get("entity") or "")) if session_id else None
+                                _json_response(self, HTTPStatus.CONFLICT, {
+                                    "error": "사업팀 전달본은 법무 승인 대기 중입니다" + (
+                                        " — 법무가 반려했습니다" if (_q or {}).get("status") == _lq.REJECTED else ""),
+                                    **_bd(_brief),
+                                    "legal_queue": {"status": (_q or {}).get("status") or _lq.PENDING,
+                                                    "url": f"/admin/legal-queue#{session_id}"},
+                                })
                                 return
                             doc_bytes = (_brief_pdf if _is_pdf else _brief_docx)(_brief)
                             _binary_response(self, HTTPStatus.OK, doc_bytes, filename=f"aouribot_brief.{_out_ext}",
@@ -3607,6 +3685,44 @@ def create_handler(service: RuleQueryService):
             draft_text = str(result.get("draft_text") or "")
             fname = str(template_id).rsplit(".", 1)[0]
             _text_response(self, HTTPStatus.OK, draft_text, filename=f"draft_{fname}.txt")
+
+        def _handle_legal_queue_post(self, path: str) -> None:
+            """법무 승인·반려(POST /api/legal_queue/<session_id>/decision), 쟁점 피드백(POST /api/feedback)."""
+            from runtime.review import legal_queue as _lq
+
+            try:
+                raw = self.rfile.read(int(self.headers.get("Content-Length", "0") or 0))
+                body = json.loads(raw.decode("utf-8")) if raw else {}
+                if not isinstance(body, dict):
+                    raise ValueError("JSON 객체가 필요합니다")
+            except Exception as exc:  # noqa: BLE001
+                _json_response(self, HTTPStatus.BAD_REQUEST, {"error": f"invalid JSON body: {exc}"})
+                return
+            try:
+                if path == "/api/feedback":
+                    out = _lq.add_feedback(str(body.get("session_id") or ""), item_no=str(body.get("item_no") or ""),
+                                           verdict=str(body.get("verdict") or ""), reviewer=str(body.get("reviewer") or ""),
+                                           item_title=str(body.get("item_title") or ""),
+                                           comment=str(body.get("comment") or ""),
+                                           brief_fingerprint=str(body.get("brief_fingerprint") or ""))
+                    if not out.get("session_id"):
+                        raise ValueError("session_id 가 필요합니다")
+                    _json_response(self, HTTPStatus.OK, out)
+                    return
+                parts = path.strip("/").split("/")
+                if len(parts) != 4 or parts[3] != "decision":
+                    _json_response(self, HTTPStatus.NOT_FOUND, {"error": "unknown path"})
+                    return
+                out = _lq.decide(parts[2], status=str(body.get("status") or ""), reviewer=str(body.get("reviewer") or ""),
+                                 note=str(body.get("note") or ""), sections=body.get("sections"),
+                                 expected_fingerprint=str(body.get("brief_fingerprint") or "") or None)
+                _json_response(self, HTTPStatus.OK, out)
+            except KeyError:
+                _json_response(self, HTTPStatus.NOT_FOUND, {"error": "not found"})
+            except RuntimeError as exc:
+                _json_response(self, HTTPStatus.CONFLICT, {"error": str(exc)})
+            except ValueError as exc:
+                _json_response(self, HTTPStatus.BAD_REQUEST, {"error": str(exc)})
 
         def _handle_approval_post(self, path: str) -> None:
             parts = path.strip("/").split("/")
