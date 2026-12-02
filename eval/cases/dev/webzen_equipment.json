@@ -1,6 +1,7 @@
 {
   "id": "webzen_equipment",
   "type": "공급·구매",
+  "basis": "test",
   "source": "runtime/tests/fixtures/webzen_equipment_purchase_install.txt",
   "contract_type": "물품공급 및 설치계약서",
   "entity": "퍼시스",

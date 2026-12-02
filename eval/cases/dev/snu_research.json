@@ -1,6 +1,7 @@
 {
   "id": "snu_research",
   "type": "용역·연구",
+  "basis": "test",
   "source": "runtime/tests/fixtures/snu_research_contract.txt",
   "contract_type": "연구용역계약서",
   "entity": "퍼시스",

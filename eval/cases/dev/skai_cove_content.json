@@ -1,6 +1,7 @@
 {
   "id": "skai_cove_content",
   "type": "광고·콘텐츠",
+  "basis": "test",
   "source": "runtime/tests/fixtures/skai_cove_content_production.txt",
   "contract_type": "콘텐츠 제작",
   "entity": "퍼시스",

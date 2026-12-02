@@ -1,0 +1,210 @@
+{
+  "n": 171,
+  "n_scored": 22,
+  "legal_items": {
+    "total": 0,
+    "caught": 0,
+    "partial": 0
+  },
+  "overall": 74.2,
+  "dev": {
+    "n": 16,
+    "score": 71.8
+  },
+  "holdout": {
+    "n": 6,
+    "score": 80.6,
+    "gate_violations": 27
+  },
+  "by_basis": {
+    "test": {
+      "n": 22,
+      "score": 74.2
+    }
+  },
+  "by_type": {
+    "NDA": {
+      "n": 3,
+      "score": 64.7
+    },
+    "공급·구매": {
+      "n": 5,
+      "score": 91.2
+    },
+    "광고·콘텐츠": {
+      "n": 5,
+      "score": 69.9
+    },
+    "기타(IT·서비스 이용)": {
+      "n": 0,
+      "score": null
+    },
+    "기타(개인정보 처리위탁)": {
+      "n": 0,
+      "score": null
+    },
+    "기타(공사·하도급)": {
+      "n": 0,
+      "score": null
+    },
+    "기타(합의·정산 등)": {
+      "n": 0,
+      "score": null
+    },
+    "다자·협력": {
+      "n": 1,
+      "score": 81.2
+    },
+    "대리점·유통": {
+      "n": 3,
+      "score": 55.0
+    },
+    "라이선스·IP": {
+      "n": 0,
+      "score": null
+    },
+    "용역·연구": {
+      "n": 4,
+      "score": 71.5
+    },
+    "인사·노무": {
+      "n": 0,
+      "score": null
+    },
+    "임대차": {
+      "n": 1,
+      "score": 100.0
+    },
+    "투자·지분": {
+      "n": 0,
+      "score": null
+    }
+  },
+  "gate_violations": {
+    "total": 63,
+    "by_category": {
+      "질문 미답변": 2,
+      "가짜 공란": 48,
+      "원문에 없는 인용": 3,
+      "조항 참조 오류": 2,
+      "도구 메시지 노출": 8
+    },
+    "cases_blocked": 103
+  },
+  "must_find": {
+    "total": 120,
+    "found": 78,
+    "internal_only": 27
+  },
+  "extra_issues": {
+    "valid": 0,
+    "unfounded": 0,
+    "unjudged": 98
+  },
+  "errors": 0,
+  "seconds": 293.2,
+  "usd": 0.0,
+  "llm_seconds_max": 0.0,
+  "dev_cases": {
+    "case_a_intl_fabric": 100.0,
+    "case_b_supporters": 27.0,
+    "consignment_dealer": 47.9,
+    "dealer_rental": 47.9,
+    "employee_nda_kr": 18.8,
+    "fiti_testing": 53.1,
+    "hangul_day_3party": 81.2,
+    "kotra_consulting": 84.6,
+    "lg_purchase_install": 100.0,
+    "nda_ai_sleep": 94.1,
+    "ppl_sponsorship": 100.0,
+    "real_estate_lease": 100.0,
+    "skai_cove_content": 37.5,
+    "snu_research": 100.0,
+    "webzen_equipment": 81.2,
+    "wired_online_supply": 75.0,
+    "dl_C027": 0.0,
+    "dl_C031": 0.0,
+    "dl_C048": 0.0,
+    "dl_C050": 0.0,
+    "dl_C053": 0.0,
+    "dl_C064": 0.0,
+    "dl_C081": 0.0,
+    "dl_C082": 0.0,
+    "dl_C096": 0.0,
+    "dl_C098": 0.0,
+    "dl_C104": 0.0,
+    "dl_C106": 0.0,
+    "dl_C109": 0.0,
+    "dl_C126": 0.0,
+    "dl_C138": 0.0,
+    "dl_C140": 0.0,
+    "dl_C144": 0.0,
+    "dl_C150": 0.0,
+    "dl_C151": 0.0,
+    "dl_C153": 0.0,
+    "dl_C164": 0.0,
+    "dl_C168": 0.0,
+    "dl_C171": 0.0,
+    "dl_C172": 0.0,
+    "dl_C178": 0.0,
+    "dl_C181": 0.0,
+    "dl_C182": 0.0,
+    "dl_C183": 0.0,
+    "dl_C185": 0.0,
+    "dl_C186": 0.0,
+    "dl_C190": 0.0,
+    "dl_C193": 0.0,
+    "dl_C196": 0.0,
+    "dl_C204": 0.0,
+    "dl_C205": 0.0,
+    "dl_C207": 0.0,
+    "dl_C218": 0.0,
+    "dl_C221": 0.0,
+    "dl_C222": 0.0,
+    "dl_C223": 0.0,
+    "dl_C225": 0.0,
+    "dl_C226": 0.0,
+    "dl_C228": 0.0,
+    "dl_C231": 0.0,
+    "dl_C233": 0.0,
+    "dl_C236": 0.0,
+    "dl_C237": 0.0,
+    "dl_C242": 0.0,
+    "dl_C243": 0.0,
+    "dl_C246": 0.0,
+    "dl_C247": 0.0,
+    "dl_C249": 0.0,
+    "dl_C251": 0.0,
+    "dl_C256": 0.0,
+    "dl_C257": 0.0,
+    "dl_C261": 0.0,
+    "dl_C262": 0.0,
+    "dl_C263": 0.0,
+    "dl_C265": 0.0,
+    "dl_C268": 0.0,
+    "dl_C272": 0.0,
+    "dl_C275": 0.0,
+    "dl_C276": 0.0,
+    "dl_C277": 0.0,
+    "dl_C278": 0.0,
+    "dl_C283": 0.0,
+    "dl_C284": 0.0,
+    "dl_C286": 0.0,
+    "dl_C287": 0.0,
+    "dl_C293": 0.0,
+    "dl_C295": 0.0,
+    "dl_C302": 0.0,
+    "dl_C304": 0.0,
+    "dl_C308": 0.0,
+    "dl_C310": 0.0,
+    "dl_C312": 0.0,
+    "dl_C313": 0.0,
+    "dl_C315": 0.0,
+    "dl_C316": 0.0,
+    "dl_C322": 0.0,
+    "dl_C324": 0.0,
+    "dl_C325": 0.0,
+    "dl_C328": 0.0
+  },
+  "ai": "off"
+}

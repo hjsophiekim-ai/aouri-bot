@@ -179,6 +179,56 @@ def check_added_text(added: str, *, contract_text: str, ours: list[str], theirs:
     return out
 
 
+RX_CONDITION = re.compile(
+    r"시정|최고|유예|경과\s*(?:후|한\s*때|하였음에도|하여도)|중대한|현저한|소명|치유|사전\s*(?:서면\s*)?통지\s*후"
+    r"|\bcure\b|\bremed(?:y|ied)\b|\bmaterial(?:ly)?\b|\bafter\s+.{0,40}notice\b|\bfail(?:s|ed)?\s+to\s+cure\b",
+    re.I,
+)
+RX_OBLIGED = re.compile(RX_OBLIGATION.pattern + r"|하여야\s*한다|해야\s*한다|할\s*의무|\bshall\b(?!\s+not)", re.I)
+
+
+def _overlap(a: str, b: str) -> float:
+    A = {a[i:i + 2] for i in range(len(a) - 1)}
+    B = {b[i:i + 2] for i in range(len(b) - 1)}
+    return len(A & B) / max(1, len(A))
+
+
+def check_weakening(target: str, replacement: str, *, ours: list[str], theirs: list[str]) -> list[dict[str, str]]:
+    """수정 문구가 원문보다 우리 보호를 약하게 만드는가(2026-12-02).
+
+    원문 문장 중 '우리가 주어인 권리' 또는 '상대방이 주어인 의무'마다, 수정 문구에서 가장 비슷한 문장을 찾아
+      · 없으면(삭제) · 권리/의무 표현이 사라졌으면 · 우리 권리에 시정·최고·중대성 같은 요건이 새로 붙었으면
+      · 상대방 의무가 '상호'로 바뀌었으면
+    약화로 본다. 원문 대상이 없는 새 조항 삽입은 여기서 보지 않는다(check_added_text 가 본다).
+    """
+    o_rx, t_rx = _subject_rx(ours), _subject_rx(theirs)
+    if o_rx is None or not _s(target).strip():
+        return []
+    new_sents = [_ws(x) for x in sentences(replacement)]
+    out: list[dict[str, str]] = []
+    for s in sentences(target):
+        sw = _ws(s)
+        if sw in new_sents:
+            continue
+        subj = _first_subject(s, o_rx, t_rx)
+        our_right = subj == "ours" and bool(RX_RIGHT.search(s))
+        their_duty = subj == "theirs" and bool(RX_OBLIGED.search(s)) and not RX_MUTUAL.search(s)
+        if not (our_right or their_duty):
+            continue
+        best = max(new_sents, key=lambda n: _overlap(sw, n), default="")
+        if not best or _overlap(sw, best) < 0.35:
+            out.append({"kind": "우리 보호 삭제", "sentence": s})
+        elif our_right and not RX_RIGHT.search(best):
+            out.append({"kind": "우리 권리 삭제", "sentence": s})
+        elif our_right and RX_CONDITION.search(best) and not RX_CONDITION.search(s):
+            out.append({"kind": "우리 권리에 요건 추가", "sentence": best})
+        elif their_duty and RX_MUTUAL.search(best):
+            out.append({"kind": "상대방 의무를 상호로 전환", "sentence": best})
+        elif their_duty and not RX_OBLIGED.search(best):
+            out.append({"kind": "상대방 의무 삭제", "sentence": s})
+    return out
+
+
 def _added_part(original: str, new: str) -> str:
     """수정안에서 원문에 없던 문장만."""
     orig_n = {_ws(s) for s in sentences(original)}

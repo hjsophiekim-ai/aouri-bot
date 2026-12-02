@@ -1,6 +1,7 @@
 {
   "id": "consignment_dealer",
   "type": "대리점·유통",
+  "basis": "test",
   "source": "runtime/tests/fixtures/fursys_consignment_dealer.txt",
   "contract_type": "대리점/위탁/유통",
   "entity": "퍼시스",

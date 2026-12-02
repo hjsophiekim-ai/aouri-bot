@@ -1,6 +1,7 @@
 {
   "id": "ppl_sponsorship",
   "type": "광고·콘텐츠",
+  "basis": "test",
   "source": "runtime/tests/fixtures/ppl_program_sponsorship_contract.txt",
   "contract_type": "광고/마케팅/협찬",
   "entity": "시디즈",

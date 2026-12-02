@@ -1,6 +1,7 @@
 {
   "id": "nda_ai_sleep",
   "type": "NDA",
+  "basis": "test",
   "source": "runtime/tests/fixtures/nda_ai_sleep_collaboration.txt",
   "entity": "일룸",
   "review_focus": "비밀정보 범위, background IP, 독자개발 정보, 향후 개발 결과, AI 학습 및 데이터 재사용, 개인정보/민감정보, 제3자 제공(외부 개발사·시험기관), 비밀유지기간, 반환/폐기/백업, 손해배상 및 가처분, 후속 계약 우선순위를 검토해주세요. 향후 수면 분석 제품 공동개발 계약을 예정하고 있습니다.",

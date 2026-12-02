@@ -803,9 +803,13 @@ def build_business_brief(
             ))
 
     # 원문 공란(미확정 상업조건) — 값은 정하지 않는다. 사용자 답변 값은 '상대방 합의 전 제안값'으로만 적는다(2026-11-13).
+    from runtime.review.output_quality_gate import is_blank_or_choice
+
     for t in commercial_terms or []:
         if not isinstance(t, dict) or not _s(t.get("label")):
             continue
+        if _s(t.get("blank")).strip() and not is_blank_or_choice(_s(t.get("blank"))):
+            continue   # 글자가 채워진 대괄호(브랜드·제목)는 공란이 아니다 — 이미 저장된 검토 결과에도 적용(2026-12-02)
         uv = _s(t.get("user_value"))
         decisions.append(BriefItem(
             no="", kind=KIND_DECISION, level="결정", title=_s(t.get("label")), clauses=[_s(t.get("path"))] if t.get("path") else [],

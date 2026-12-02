@@ -1,6 +1,7 @@
 {
   "id": "lg_purchase_install",
   "type": "공급·구매",
+  "basis": "test",
   "source": "runtime/tests/fixtures/lg_purchase_installation.txt",
   "contract_type": "장비공급/설치/시운전",
   "entity": "퍼시스",

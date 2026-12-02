@@ -1,6 +1,7 @@
 {
   "id": "fiti_testing",
   "type": "용역·연구",
+  "basis": "test",
   "source": "runtime/tests/fixtures/fiti_testing_service_agreement.txt",
   "entity": "시디즈",
   "review_focus": "",

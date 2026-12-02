@@ -1,6 +1,7 @@
 {
   "id": "employee_nda_kr",
   "type": "NDA",
+  "basis": "test",
   "source": "runtime/tests/fixtures/employee_nda_kr_seoyakseo.txt",
   "entity": "일룸",
   "review_focus": "",

@@ -9,7 +9,7 @@ from typing import Any
 
 from runtime.evaluation.cases import Case, read_source
 
-WEIGHTS = {"must_find": 50.0, "requests": 20.0, "must_not": 15.0, "role": 15.0}
+WEIGHTS = {"must_find": 50.0, "legal": 50.0, "requests": 20.0, "must_not": 15.0, "role": 15.0}
 _LEVEL = {"LOW": 0, "MEDIUM": 1, "HIGH": 2}
 
 
@@ -18,6 +18,7 @@ class CaseResult:
     id: str
     type: str
     split: str
+    basis: str = "test"
     score: float = 0.0
     parts: dict[str, float | None] = field(default_factory=dict)
     found: list[str] = field(default_factory=list)
@@ -30,7 +31,16 @@ class CaseResult:
     gate_counts: dict[str, int] = field(default_factory=dict)
     gate_total: int = 0
     delivery_blocked: bool = False
+    extra_valid: int = 0           # 기대값에 없지만 평가자가 원문 근거로 타당하다고 본 지적
+    extra_unfounded: int = 0       # 근거 없는 지적
+    extra_unjudged: int = 0        # 평가자를 돌리지 않아 판정하지 않은 지적
+    legal_total: int = 0           # 법무 항목 중 실질 수정·메모 수(평가자 판정)
+    legal_caught: int = 0
+    legal_partial: int = 0
+    unscored: bool = False         # 점수를 낼 기대값·판정이 없다(평가자 미실행·기대값 없는 보류 케이스) — 점수 평균에서 뺀다
     seconds: float = 0.0
+    usd: float = 0.0
+    llm_seconds: float = 0.0
     error: str = ""
 
     def to_dict(self) -> dict[str, Any]:
@@ -80,9 +90,24 @@ def run_engine(case: Case, *, ai: str = "off") -> tuple[Any, Any, str]:
     from runtime.review.clause_level import build_clause_level_result
     from runtime.review.delivery_docs import brief_from_meta
 
-    if ai != "off":
-        raise NotImplementedError("LLM 경로 채점은 녹화·재생(커밋 5) 이후에 연다 — 지금은 ai=off 만")
     text = read_source(case.source)
+    if ai.startswith("prototype"):
+        # 시제품: 절차 지침 + Claude 한 번 + 원문 근거 검증 + 기존 전달본 생성기. ai="prototype:replay" 는 저장본만 쓴다.
+        from types import SimpleNamespace
+
+        from runtime.prototype import review as P
+
+        mode = ai.split(":", 1)[1] if ":" in ai else "live"
+        rec = P.call_claude(contract_text=text, entity=case.entity, review_focus=case.review_focus,
+                            answers=dict(case.answers or {}), source_path=case.source, mode=mode)
+        pr = P.to_review(rec["output"], contract_text=text)
+        brief = P.build_brief(pr, contract_text=text, clauses=extract_clauses(text)[0], answers=dict(case.answers or {}))
+        res = SimpleNamespace(clause_results=pr.clause_results, meta=pr.meta,
+                              proto={"usd": rec["usd"], "cached": rec["cached"], "seconds": rec["seconds"],
+                                     "usage": rec["usage"], "dropped": len(pr.dropped)})
+        return res, brief, text
+    if ai != "off":
+        raise ValueError(f"알 수 없는 ai 모드: {ai}")
     res = build_clause_level_result(
         service=_service(), entity=case.entity, contract_type=case.contract_type, text=text,
         filename=case.source.name, answers=dict(case.answers or {}), review_focus=case.review_focus or None,
@@ -107,8 +132,10 @@ def _items(brief: Any) -> list[dict[str, Any]]:
         for e in it.edits:
             parts += [e.new_text, e.current_text]
             locs.append(e.location)
+        plain = " / ".join(x for x in (it.title, ", ".join(c for c in it.clauses if c), it.current, it.problem, it.action,
+                                        next((e.new_text for e in it.edits if e.new_text), "")) if _s(x).strip())
         out.append({"text": _k(" ".join(_s(p) for p in parts)), "arts": _art_keys(" ".join(_s(c) for c in locs)),
-                    "risk": _s(it.risk).upper(), "no": it.no})
+                    "risk": _s(it.risk).upper(), "no": it.no, "plain": plain[:900], "card": it in cards})
     for g in getattr(brief, "general_checks", []) or []:
         out.append({"text": _k(g.what), "arts": set(), "risk": "", "no": "확인"})
     return out
@@ -139,8 +166,8 @@ def _role_text(meta: Any, depth: int = 0) -> str:
     return ""
 
 
-def score_case(case: Case, *, ai: str = "off") -> CaseResult:
-    r = CaseResult(id=case.id, type=case.type, split=case.split)
+def score_case(case: Case, *, ai: str = "off", judge: str | None = None) -> CaseResult:
+    r = CaseResult(id=case.id, type=case.type, split=case.split, basis=case.basis)
     t0 = time.perf_counter()
     logging.disable(logging.CRITICAL)
     try:
@@ -152,6 +179,9 @@ def score_case(case: Case, *, ai: str = "off") -> CaseResult:
     finally:
         logging.disable(logging.NOTSET)
     r.seconds = round(time.perf_counter() - t0, 1)
+    proto = getattr(res, "proto", None) or {}
+    r.usd = 0.0 if proto.get("cached") else float(proto.get("usd") or 0.0)
+    r.llm_seconds = float(proto.get("seconds") or 0.0)
     ex = case.expect or {}
     qg = getattr(brief, "quality_gate", {}) or {}
     r.gate_counts = {k: v for k, v in (qg.get("counts") or {}).items() if v}
@@ -180,6 +210,55 @@ def score_case(case: Case, *, ai: str = "off") -> CaseResult:
             if _group_hit(f.get("any") or [], internal):
                 r.found_internal_only.append(f["id"])
     r.parts["must_find"] = (len(r.found) / len(mf)) if mf else None
+
+    # 법무 최종본 항목(원문 그대로) — 평가자가 하나씩 반영 여부를 판정한다. 평가자를 안 돌리면 채점하지 않는다.
+    legal = ex.get("legal_items") or []
+    cards = [it for it in items if it.get("card")]
+    if legal:
+        extra = []
+        if not judge:
+            r.unscored = True
+            r.extra_unjudged = len(cards)
+        else:
+            from runtime.evaluation.judge import judge_legal_items
+
+            try:
+                jr = judge_legal_items(contract_text=_text, entity=case.entity, legal_items=legal,
+                                       issues=[{"no": it["no"], "text": it["plain"]} for it in cards], mode=judge)
+                subs = [v for v in jr["legal"].values() if v.get("substantive")]
+                r.legal_caught = sum(1 for v in subs if v.get("status") == "caught")
+                r.legal_partial = sum(1 for v in subs if v.get("status") == "partial")
+                r.legal_total = len(subs)
+                r.parts["legal"] = ((r.legal_caught + 0.5 * r.legal_partial) / r.legal_total) if r.legal_total else None
+                ev = jr["extra"]
+                r.extra_valid = sum(1 for v in ev.values() if v.get("verdict") == "valid")
+                r.extra_unfounded = sum(1 for v in ev.values() if v.get("verdict") == "unfounded")
+                matched = {m for v in jr["legal"].values() for m in (v.get("matched") or [])}
+                r.extra_unjudged = max(0, len([c for c in cards if c["no"] not in matched]) - r.extra_valid - r.extra_unfounded)
+                r.usd += 0.0 if jr.get("cached") else float(jr.get("usd") or 0.0)
+            except Exception as exc:  # noqa: BLE001
+                r.unscored = True
+                r.extra_unjudged = len(cards)
+                r.error = (r.error + " / " if r.error else "") + f"평가자 실패: {exc}"[:200]
+    else:
+        # 기대값에 없는 지적 — 바로 오답으로 세지 않는다. 평가자가 원문 근거로 타당/근거 없음을 가른다(2026-12-02 지시).
+        extra = [it for it in cards if not any(_group_hit(f.get("any") or [], it["text"]) for f in mf)]
+    if not legal and extra and judge:
+        from runtime.evaluation.judge import judge_items
+
+        try:
+            jr = judge_items(contract_text=_text, entity=case.entity,
+                             items=[{"no": it["no"], "text": it["plain"]} for it in extra], mode=judge)
+            vs = jr["verdicts"]
+            r.extra_valid = sum(1 for it in extra if (vs.get(it["no"]) or {}).get("verdict") == "valid")
+            r.extra_unfounded = sum(1 for it in extra if (vs.get(it["no"]) or {}).get("verdict") == "unfounded")
+            r.extra_unjudged = len(extra) - r.extra_valid - r.extra_unfounded
+            r.usd += 0.0 if jr.get("cached") else float(jr.get("usd") or 0.0)
+        except Exception as exc:  # noqa: BLE001
+            r.extra_unjudged = len(extra)
+            r.error = (r.error + " / " if r.error else "") + f"평가자 실패: {exc}"[:200]
+    else:
+        r.extra_unjudged = len(extra)
 
     # 금지 항목
     mn = ex.get("must_not") or []
@@ -221,6 +300,8 @@ def score_case(case: Case, *, ai: str = "off") -> CaseResult:
         r.parts["role"] = None
 
     w = {k: WEIGHTS[k] for k, v in r.parts.items() if v is not None}
+    if not w:
+        r.unscored = True
     r.score = round(100 * sum(WEIGHTS[k] * r.parts[k] for k in w) / sum(w.values()), 1) if w else 0.0
     return r
 
@@ -232,26 +313,38 @@ def _mean(xs: list[float]) -> float | None:
 
 
 def aggregate(results: list[CaseResult]) -> dict[str, Any]:
+    allr = results
+    scored = [r for r in results if not r.unscored]
     types = sorted({r.type for r in results})
     gate: dict[str, int] = {}
     for r in results:
         for k, v in r.gate_counts.items():
             gate[k] = gate.get(k, 0) + v
+    results = scored   # 점수 평균은 점수를 낸 케이스만
     hold = [r for r in results if r.split == "holdout"]
     dev = [r for r in results if r.split == "dev"]
     return {
-        "n": len(results),
+        "n": len(allr),
+        "n_scored": len(scored),
+        "legal_items": {"total": sum(r.legal_total for r in allr), "caught": sum(r.legal_caught for r in allr),
+                        "partial": sum(r.legal_partial for r in allr)},
         "overall": _mean([r.score for r in results]),
         "dev": {"n": len(dev), "score": _mean([r.score for r in dev])},
         "holdout": {"n": len(hold), "score": _mean([r.score for r in hold]),
-                    "gate_violations": sum(r.gate_total for r in hold)},
+                    "gate_violations": sum(r.gate_total for r in allr if r.split == "holdout")},
+        "by_basis": {b: {"n": len([r for r in results if r.basis == b]),
+                     "score": _mean([r.score for r in results if r.basis == b])} for b in sorted({r.basis for r in results})},
         "by_type": {t: {"n": len([r for r in results if r.type == t]),
                         "score": _mean([r.score for r in results if r.type == t])} for t in types},
         "gate_violations": {"total": sum(gate.values()), "by_category": gate,
-                            "cases_blocked": sum(1 for r in results if r.delivery_blocked)},
+                            "cases_blocked": sum(1 for r in allr if r.delivery_blocked)},
         "must_find": {"total": sum(len(r.found) + len(r.missed) for r in results),
                       "found": sum(len(r.found) for r in results),
                       "internal_only": sum(len(r.found_internal_only) for r in results)},
-        "errors": sum(1 for r in results if r.error),
-        "seconds": round(sum(r.seconds for r in results), 1),
+        "extra_issues": {"valid": sum(r.extra_valid for r in allr), "unfounded": sum(r.extra_unfounded for r in allr),
+                         "unjudged": sum(r.extra_unjudged for r in allr)},
+        "errors": sum(1 for r in allr if r.error),
+        "seconds": round(sum(r.seconds for r in allr), 1),
+        "usd": round(sum(r.usd for r in allr), 3),
+        "llm_seconds_max": max([r.llm_seconds for r in allr] or [0.0]),
     }

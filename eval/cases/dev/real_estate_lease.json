@@ -1,6 +1,7 @@
 {
   "id": "real_estate_lease",
   "type": "임대차",
+  "basis": "test",
   "source": "runtime/tests/fixtures/real_estate_lease_tenant_contract.txt",
   "contract_type": "임대차계약서",
   "entity": "일룸",

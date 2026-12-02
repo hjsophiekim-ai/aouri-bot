@@ -194,7 +194,19 @@ def is_genuine_blank(text: str) -> bool:
         return True   # 영문 초안의 대괄호는 관행상 '확정 전 문구' 표시다("[Company, Inc]", "[consulting services]")
     words = [w for w in re.split(r"[\s/,·:：()（）]+", t) if w]
     stripped = [re.sub(r"(?:을|를|은|는|이|가|의|및)$", "", w).lower() for w in words]
-    return all(_RX_FILLER.match(w) or w in PLACEHOLDER_WORDS or re.fullmatch(r"[0○◯x×]+", w) for w in stripped)
+    return all(_RX_FILLER.match(w) or w in PLACEHOLDER_WORDS or re.fullmatch(r"[0○◯x×]+", w)
+               or _RX_PLACEHOLDER_SUFFIX.search(w) for w in stripped)
+
+
+#: 서식 자리표시 낱말의 꼴("제품명"·"계약일자"·"지급금액"·"수수료율"·"담당자 연락처") — 일반 서식 어휘의 끝말.
+_RX_PLACEHOLDER_SUFFIX = re.compile(r"(?:명|명칭|일자|일시|날짜|금액|액|율|률|번호|기간|기한|주소|소재지|연락처|처|수량|단가|횟수)$")
+_RX_CHOICE = re.compile(r"/|／|또는|중\s*(?:택|선택)|선택|\bor\b", re.I)
+
+
+def is_blank_or_choice(text: str) -> bool:
+    """원문 대괄호가 '채울 자리'(공란) 또는 '고를 자리'(선택지)인가. 대괄호 안이 명칭·제목(예: 브랜드명)이면 아니다."""
+    t = re.sub(r"^[\[［(（【〔{]+|[\]］)）】〕}]+$", "", _s(text).strip()).strip()
+    return is_genuine_blank(text) or bool(_RX_CHOICE.search(t))
 
 
 def check_blanks(brief: Any) -> list[Violation]:

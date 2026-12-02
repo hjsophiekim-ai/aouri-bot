@@ -1,6 +1,7 @@
 {
   "id": "dealer_rental",
   "type": "대리점·유통",
+  "basis": "test",
   "source": "runtime/tests/fixtures/fursys_rental_dealer_contract.txt",
   "contract_type": "렌탈/대리점",
   "entity": "퍼시스",

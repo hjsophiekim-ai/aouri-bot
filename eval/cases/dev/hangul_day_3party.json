@@ -1,6 +1,7 @@
 {
   "id": "hangul_day_3party",
   "type": "다자·협력",
+  "basis": "test",
   "source": "runtime/tests/fixtures/hangul_day_100th_alloso_3party_contract.txt",
   "entity": "시디즈",
   "review_focus": "알로소는 주식회사 시디즈의 브랜드입니다.",

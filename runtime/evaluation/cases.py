@@ -25,6 +25,7 @@ class Case:
     origin: str                      # "repo" | "external"
     entity: str = ""
     contract_type: str = ""
+    basis: str = "test"            # "test" = 기존 시험에서 옮김(추정 포함) / "legal_final" = 법무 최종본에서 뽑음
     review_focus: str = ""
     answers: dict[str, Any] = field(default_factory=dict)
     expect: dict[str, Any] = field(default_factory=dict)
@@ -69,7 +70,7 @@ def _case(d: dict[str, Any], *, base: Path, split: str, origin: str) -> Case:
     if not src.is_absolute():
         src = (base / src) if (base / src).exists() else (REPO / src)
     return Case(id=d["id"], type=d.get("type") or "기타", source=src, split=split, origin=origin,
-                entity=d.get("entity") or "", contract_type=d.get("contract_type") or "", review_focus=d.get("review_focus") or "",
+                entity=d.get("entity") or "", contract_type=d.get("contract_type") or "", basis=d.get("basis") or "test", review_focus=d.get("review_focus") or "",
                 answers=d.get("answers") or {}, expect=d.get("expect") or {})
 
 
@@ -90,8 +91,13 @@ def load_cases(*, include_external: bool = True) -> list[Case]:
         ds = [d for d in ds if isinstance(d, dict) and d.get("id") and d.get("source")]
         sp_path = ext / "split.json"
         fixed = (_load_json(sp_path).get("split") or {}) if sp_path.exists() else {}
-        types = {d["id"]: d.get("type") or "기타" for d in ds}
-        new_split = assign_split(types, fixed)
+        # pin: "dev"(개발 중 이미 본 케이스) / "holdout"(평가자 채점 전용 보류 케이스). 기대값 출처별로 따로 30% 를 뗀다
+        for d in ds:
+            if d.get("pin") == "holdout":
+                fixed.setdefault(d["id"], "holdout")
+        pinned = {d["id"] for d in ds if d.get("pin") == "dev"}
+        types = {d["id"]: f"{d.get('basis') or 'test'}|{d.get('type') or '기타'}" for d in ds if d.get("pin") != "holdout"}
+        new_split = {**{k: v for k, v in fixed.items() if k not in types}, **assign_split(types, fixed, pinned)}
         if new_split != fixed:
             sp_path.write_text(json.dumps({"rule": "per type round_half_up(0.3*n) by sha256(id)", "split": new_split},
                                           ensure_ascii=False, indent=2), encoding="utf-8")

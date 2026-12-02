@@ -1,33 +1,37 @@
 {
-  "rule": "per type round_half_up(0.3*n) by sha256(id), pinned_dev excluded",
-  "pinned_dev": [
-    "case_a_intl_fabric",
-    "case_b_supporters",
-    "dealer_rental",
-    "ppl_sponsorship"
-  ],
-  "split": {
-    "branded_content": "holdout",
-    "case_a_intl_fabric": "dev",
-    "case_b_supporters": "dev",
-    "consignment_dealer": "dev",
-    "content_editor_service": "holdout",
-    "dealer_rental": "dev",
-    "employee_nda_kr": "dev",
-    "fiti_testing": "dev",
-    "geurim_sales_support": "holdout",
-    "geurim_supply_franchise": "holdout",
-    "hangul_day_3party": "dev",
-    "kotra_consulting": "dev",
-    "lg_purchase_install": "dev",
-    "macodi_partnership": "holdout",
-    "nda_ai_sleep": "dev",
-    "ppl_sponsorship": "dev",
-    "real_estate_lease": "dev",
-    "skai_cove_content": "dev",
-    "snu_research": "dev",
-    "webzen_equipment": "dev",
-    "webzen_nda": "holdout",
-    "wired_online_supply": "holdout"
-  }
+    "rule":  "per type round_half_up(0.3*n) by sha256(id), pinned_dev excluded",
+    "pinned_dev":  [
+                       "case_a_intl_fabric",
+                       "case_b_supporters",
+                       "dealer_rental",
+                       "ppl_sponsorship",
+                       "wired_online_supply"
+                   ],
+    "split":  {
+                  "branded_content":  "holdout",
+                  "case_a_intl_fabric":  "dev",
+                  "case_b_supporters":  "dev",
+                  "consignment_dealer":  "dev",
+                  "content_editor_service":  "holdout",
+                  "dealer_rental":  "dev",
+                  "employee_nda_kr":  "dev",
+                  "fiti_testing":  "dev",
+                  "geurim_sales_support":  "holdout",
+                  "geurim_supply_franchise":  "holdout",
+                  "hangul_day_3party":  "dev",
+                  "kotra_consulting":  "dev",
+                  "lg_purchase_install":  "dev",
+                  "macodi_partnership":  "holdout",
+                  "nda_ai_sleep":  "dev",
+                  "ppl_sponsorship":  "dev",
+                  "real_estate_lease":  "dev",
+                  "skai_cove_content":  "dev",
+                  "snu_research":  "dev",
+                  "webzen_equipment":  "dev",
+                  "webzen_nda":  "holdout",
+                  "wired_online_supply":  "dev"
+              },
+    "moved":  {
+                  "wired_online_supply":  "2026-12-02 holdout→dev: 에이전트 보고에 쟁점 주제가 노출됨"
+              }
 }

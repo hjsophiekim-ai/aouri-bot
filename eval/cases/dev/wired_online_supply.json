@@ -1,6 +1,7 @@
 {
   "id": "wired_online_supply",
   "type": "공급·구매",
+  "basis": "test",
   "source": "runtime/tests/fixtures/wired_online_supply_draft.txt",
   "entity": "일룸",
   "review_focus": "① 최저가 보장 관련 귀책 구분(제7조)\n② 버틀랩 정산 주체 문제(제7조 8항)\n③ 관할법원(제18조)\n④ 배상 상한 부재",

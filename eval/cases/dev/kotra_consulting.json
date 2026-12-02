@@ -1,6 +1,7 @@
 {
   "id": "kotra_consulting",
   "type": "용역·연구",
+  "basis": "test",
   "source": "runtime/tests/fixtures/kotra_consulting_service_agreement.txt",
   "entity": "퍼시스",
   "review_focus": "",

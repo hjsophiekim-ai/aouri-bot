@@ -250,6 +250,7 @@ def blank_terms(text: str, clauses: list[Any] | None = None) -> list[dict[str, s
     - 값이 이미 든 대괄호([ 3 ], [ 30 ])와 단위 표기([ML], [CM 79X95 …])는 공란이 아니다.
     """
     from runtime.review.cross_border.blanks import Layout, _execution_item
+    from runtime.review.output_quality_gate import is_blank_or_choice
 
     rows: list[dict[str, str]] = []
     seen: set[str] = set()
@@ -271,6 +272,8 @@ def blank_terms(text: str, clauses: list[Any] | None = None) -> list[dict[str, s
                 continue
             if re.search(r"\d\s*%", inner) and not re.search(r"입력|기재|선택|insert|choose|select|TBD", inner, re.I):
                 continue   # "[50% Advance / 50% Balance]" 같은 설명 괄호
+            if not is_blank_or_choice(inner):
+                continue   # 글자가 채워진 대괄호(브랜드·제품·제목 표기)는 공란이 아니다 — 출력 품질 게이트와 같은 기준(2026-12-02)
             line_start = t.rfind("\n", 0, m.start()) + 1
             line_end = t.find("\n", m.end())
             line_end = len(t) if line_end < 0 else line_end

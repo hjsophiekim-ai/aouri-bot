@@ -120,6 +120,25 @@ class BlankTest(unittest.TestCase):
                   action="용역대금(제2조 제1항 공란 '[      ]')을 상대방과 확정합니다.")
         self.assertEqual(_gate(_brief(decisions=[d])).counts()["가짜 공란"], 0)
 
+    def test_filled_bracket_never_becomes_blank_decision(self) -> None:
+        # 브랜드·제품명이 든 대괄호는 공란 탐지에서도, 이미 저장된 결과로 전달본을 만들 때도 공란이 아니다(2026-12-02)
+        from runtime.review.business_brief import build_business_brief
+        from runtime.review.output_quality_gate import is_blank_or_choice
+        from runtime.review.redline_integrity import blank_terms
+
+        for filled in ("[가나브랜드]", "[다라 프로젝트]"):
+            self.assertFalse(is_blank_or_choice(filled))
+        for blank in ("[  ]", "[제품명]", "[계약금액]", "[독점/비독점]", "[대표자 성명 입력]", "[Company Name]"):
+            self.assertTrue(is_blank_or_choice(blank), blank)
+        text = "제1조 (목적) 본 계약은 [가나브랜드] 매장 운영에 관한 것이다.\n제2조 (대금) 대금은 금 [      ]원으로 한다."
+        self.assertEqual([r["blank"] for r in blank_terms(text) if "가나브랜드" in r.get("blank", "")], [])
+        stale = [{"label": "기재 사항", "path": "제1조", "blank": "[가나브랜드]"},
+                 {"label": "대금", "path": "제2조", "blank": "[      ]"}]
+        b = build_business_brief(clause_results=[], high_issues=[], medium_issues=[], clauses=[], contract_text=text,
+                                 commercial_terms=stale)
+        self.assertEqual(_gate(b).counts()["가짜 공란"], 0)
+        self.assertTrue(any("[      ]" in d.action for d in b.decisions))
+
 
 class ReferenceTest(unittest.TestCase):
     def test_articles_read_from_text_including_sub_article(self) -> None:
