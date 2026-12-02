@@ -95,7 +95,9 @@ class TestWebzenEquipmentPurchaseGoldStandard(unittest.TestCase):
         self.assertEqual(self._tier("clr_late_penalty_rate_uncapped"), "HIGH")
         finding = self.by_id["clr_late_penalty_rate_uncapped"]
         rewrite = str(finding.get("suggested_rewrite") or "")
-        self.assertIn("10%", rewrite, "수정안에 지체상금 총액 상한 요소가 없음")
+        # 상한 비율은 당사자가 합의할 값 — 원문에 없는 숫자는 '[확정 필요]'로 둘 수 있다(2026-12-02 미합의 상업조건 원칙)
+        self.assertRegex(rewrite, r"누계액은\s*대금의\s*(?:10%|\[확정 필요[^\]]*\])\S*\s*초과할\s*수\s*없다",
+                         "수정안에 지체상금 총액 상한 요소가 없음")
         self.assertIn("초과하는", rewrite, "수정안에 실손해 중복청구 제한 요소가 없음")
         # 흡수되었으므로 standalone finding으로는 더 이상 존재하지 않아야 한다.
         self.assertNotIn("clr_penalty_cumulative_with_actual_damage", self.by_id)

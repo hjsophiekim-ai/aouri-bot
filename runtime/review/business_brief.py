@@ -518,6 +518,10 @@ def build_business_brief(
             current = _end(_first(_s(full.get("brief_current")), limit=700, keep_law=True)) or current
             problem = _end(_first(_s(full.get("brief_risk")), limit=700, keep_law=True)) or problem
         status, status_reason, impact = "", "", ""
+        if rw and ri.get("held") and full.get("integrity_held") and cid not in held_ids:
+            # 수정 문구 무결성 검사가 문구만 거둔 항목(원문 유지) — 쟁점은 확인 항목으로 그대로 전달하고, 검토의견서 전체를
+            # 보류하지 않는다. 사업팀에 잘못된 문구가 나가지 않으므로 막을 이유가 없다(2026-12-02). 거둔 사유는 법무 기록에 남아 있다.
+            rw = ""
         if rw and (ri.get("held") or cid in held_ids):
             status = STATUS_PENDING
             status_reason = (_clean(_s(ri.get("hold_reason") or held_reason.get(cid)), keep_law=True)

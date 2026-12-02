@@ -414,6 +414,55 @@ def _note(cr: dict[str, Any], action: str, detail: str, report: list[dict[str, A
     report.append(rec)
 
 
+_RX_SENT_SPLIT = re.compile(r"(?<=[.。!?])\s+|\n+")
+_RX_ITEM_HEAD = re.compile(r"^\s*(?:\d{1,2}\s*[.)]|[①-⑳]|[가-하]\s*[.)]|\(\d{1,2}\))\s*")
+
+
+def _bigrams(t: str) -> set[str]:
+    t = re.sub(r"[\s‘’“”'\"]+", "", t)
+    return {t[i:i + 2] for i in range(len(t) - 1)}
+
+
+def salvage_additions(original: str, new: str, *, novelty: float = 0.45) -> str:
+    """원문을 다시 쓴 수정안에서 '원문에 없던 새 문장'만 골라 돌려준다(원문은 건드리지 않는다). 새 문장이 없으면 빈 문자열.
+
+    새 문장 = 원문의 어느 문장과도 겹침(2글자 조각 기준)이 novelty 미만인 문장. 항 번호 머리는 뗀다.
+    """
+    orig_sents = [s for s in (_RX_SENT_SPLIT.split(_s(original)) or []) if s.strip()]
+    ob = [_bigrams(s) for s in orig_sents]
+    adds: list[str] = []
+    for s in _RX_SENT_SPLIT.split(_s(new)):
+        s = _RX_ITEM_HEAD.sub("", s.strip()).strip()
+        if len(re.sub(r"\s", "", s)) < 8:
+            continue
+        nb = _bigrams(s)
+        best = max((len(nb & o) / max(1, len(nb)) for o in ob), default=0.0)
+        if best < novelty and _ws(s) not in {_ws(a) for a in adds}:
+            adds.append(s if re.search(r"[.。]$", s) else s + ".")
+    return " ".join(adds)
+
+
+def _to_new_paragraph(cr: dict[str, Any], adds: str, ctx: "Ctx") -> None:
+    """살린 새 문장을 그 조의 끝에 새 항으로 넣는 수정으로 바꾼다(원문은 건드리지 않는다)."""
+    path = _s(cr.get("display_path"))
+    m = re.search(r"제\s*\d+\s*조(?:\s*의\s*\d+)?", path) or re.search(r"(?:Article|Section)\s+\d+", path, re.I)
+    art = m.group(0) if m else path
+    body = " ".join(t for p, t in ctx.clause_by_path.items()
+                    if p and art and p.replace(" ", "").startswith(art.replace(" ", "")))
+    nums = [int(x) for x in re.findall(r"(?m)^\s*(\d{1,2})\s*[.)]", body or _s(cr.get("original_text")))]
+    n = max(nums) + 1 if nums else 0
+    text = (f"{n}. " if n else "") + adds
+    ri = cr.get("redline_instruction")
+    if not isinstance(ri, dict):
+        ri = {}
+        cr["redline_instruction"] = ri
+    ri.update({"edit_type": "insert_after", "target_text": "", "replacement_text": text, "final_clause_text": text,
+               "edit_location": f"{art} 제{n}항 신설" if n else f"{art} 신설"})
+    cr["suggested_rewrite"] = text
+    cr["has_rewrite_change"] = True
+    cr["salvaged_from_rewrite"] = True
+
+
 def _edit_fields(cr: dict[str, Any]) -> tuple[str, str]:
     """(원문, 새 문안) — 교체 수정만. 추가형은 ('', 추가 문안)."""
     ri = cr.get("redline_instruction") if isinstance(cr.get("redline_instruction"), dict) else {}
@@ -621,8 +670,8 @@ def check_finding(cr: dict[str, Any], ctx: Ctx, report: list[dict[str, Any]]) ->
         cr["keep_as_is"] = True
         _note(cr, "premise_wrong", "원문이 상호 배상인데 일방 배상으로 읽은 지적 — 수정안 보류·현행 수용", report)
         return
-    # 7. 부재 지적 재확인
-    if _absence_check(cr, ctx, report):
+    # 7. 부재 지적 재확인 — 기존 조항을 고쳐 쓰던 수정안을 항 신설로 바꾼 것은 '부재 지적'이 아니다(2026-12-02)
+    if not cr.get("salvaged_from_rewrite") and _absence_check(cr, ctx, report):
         return
     original, new = _edit_fields(cr)
     add = _addition(cr)
@@ -674,6 +723,18 @@ def check_finding(cr: dict[str, Any], ctx: Ctx, report: list[dict[str, Any]]) ->
                 d.rewritten.append((" ".join(d.deleted), " ".join(d.inserted)))
         if (d.deleted or d.rewritten) and not _DELETE_INTENT.search(_s(cr.get("rewrite_reason"))):
             if d.rewritten:
+                # 원문을 통째로 다시 쓴 수정안 — 원문은 그대로 두고, 원문에 없던 새 문장(보호 장치)만 덧붙여 살린다(2026-12-02).
+                # 원문을 바꿔 쓴 문장(같은 내용의 다른 표현)은 버린다. 덧붙일 새 문장이 없을 때만 보류한다.
+                adds = salvage_additions(original, new)
+                if adds:
+                    lost = "; ".join(a for a, _b in d.rewritten)[:300]
+                    _to_new_paragraph(cr, adds, ctx)
+                    _note(cr, "rewrite_salvaged", f"원문은 그대로 두고 새 문장만 항 신설로 반영(되돌린 고쳐 쓰기: {lost})", report)
+                    check_finding(cr, ctx, report)   # 신설 문안으로 다시 점검(근거 없는 값 → 확정 필요 표시 등)
+                    return
+            if d.rewritten:
+                # 덧붙일 새 문장 없이 원문을 바꿔 쓰기만 한 수정안 — 문구는 보류(원문 유지)하되, 검토의견서는 이 항목을 확인 항목으로
+                # 전달하고 전체를 막지 않는다(business_brief 의 integrity_held 처리, 2026-12-02).
                 lost = "; ".join(a for a, _b in d.rewritten)[:300]
                 _hold(cr, "원문 문구를 지적 이유와 무관하게 다시 써 기존 내용이 바뀜 — 보류",
                       memo=f"원문에서 바뀌는 부분: {lost}")
