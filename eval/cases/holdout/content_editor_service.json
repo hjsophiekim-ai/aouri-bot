@@ -1,0 +1,115 @@
+{
+  "id": "content_editor_service",
+  "type": "광고·콘텐츠",
+  "source": "runtime/tests/fixtures/content_editor_service_contract.txt",
+  "contract_type": "용역/자문/SOW",
+  "entity": "퍼시스",
+  "review_focus": "제  목\r\n\r\n 퍼시스 브랜드 콘텐츠 외부 에디터 용역계약서 법무검토 신청 (2026년 4분기)\r\n\r\n신청배경\r\n\r\n 외부 에디터와 브랜드 콘텐츠 제작 협업을 위한 용역계약 체결 예정\r\n\r\n요청사항\r\n\r\n 첨부 계약서 전반의 법률상 이상 여부 및 보완 필요 사항 검토 요청",
+  "answers": {},
+  "gold_origin": [
+    "runtime/tests/test_freelancer_content_service_golden.py",
+    "runtime/tests/fixtures/content_editor_service_session.json"
+  ],
+  "expect": {
+    "must_find": [
+      {
+        "id": "F1",
+        "desc": "업무범위 각 호를 잘못 지칭한 원문 상호참조 오류(실제 호 번호로 정정 필요)",
+        "any": [
+          [
+            "제5호",
+            "제3호"
+          ],
+          [
+            "큐레이션",
+            "제3호"
+          ],
+          [
+            "참조",
+            "오류"
+          ]
+        ]
+      },
+      {
+        "id": "F2",
+        "desc": "산출물 권리 귀속 조항에 2차적저작물작성권·재가공 이용 근거 보완 필요",
+        "any": [
+          [
+            "2차적",
+            "저작물"
+          ],
+          [
+            "재가공",
+            "권리"
+          ],
+          [
+            "편집",
+            "저작인격권"
+          ]
+        ],
+        "clause": "제8조"
+      }
+    ],
+    "must_not": [
+      {
+        "id": "N1",
+        "desc": "권리 귀속(양도) 조항을 이용허락으로 잘못 설명",
+        "any": [
+          [
+            "양도가 아니라",
+            "이용허락"
+          ]
+        ],
+        "where": "any"
+      },
+      {
+        "id": "N2",
+        "desc": "조문 번호가 잘린 저작권법 인용",
+        "any": [
+          [
+            "저작권법 제2항"
+          ]
+        ],
+        "where": "any"
+      },
+      {
+        "id": "N3",
+        "desc": "원문에 있는 지식재산권 귀속·검수·대금 조건을 '미기재'로 요약",
+        "any": [
+          [
+            "지식재산권",
+            "미기재"
+          ],
+          [
+            "검수",
+            "미기재"
+          ],
+          [
+            "대금",
+            "미기재"
+          ]
+        ],
+        "where": "brief"
+      },
+      {
+        "id": "N4",
+        "desc": "앱개발·소프트웨어 서식 문구 혼입",
+        "any": [
+          [
+            "소프트웨어"
+          ],
+          [
+            "앱개발"
+          ]
+        ],
+        "where": "brief"
+      }
+    ],
+    "requests": [
+      {
+        "id": "Q1",
+        "question": "첨부 계약서 전반의 법률상 이상 여부 및 보완 필요 사항 검토 요청"
+      }
+    ]
+  }
+}

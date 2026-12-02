@@ -1,0 +1,82 @@
+{
+  "id": "hangul_day_3party",
+  "type": "다자·협력",
+  "source": "runtime/tests/fixtures/hangul_day_100th_alloso_3party_contract.txt",
+  "entity": "시디즈",
+  "review_focus": "알로소는 주식회사 시디즈의 브랜드입니다.",
+  "answers": {},
+  "gold_origin": [
+    "runtime/tests/test_entity_resolution_hangul_day.py"
+  ],
+  "expect": {
+    "our_role_any": [
+      "브랜드·제품 제작",
+      "판매 주체"
+    ],
+    "must_find": [
+      {
+        "id": "F1",
+        "desc": "서두(당사자 표시)의 '주식회사 알로소' → '주식회사 시디즈(브랜드명: 알로소)' 정정(법적 주체 오기)",
+        "any": [
+          [
+            "주식회사 알로소",
+            "브랜드명"
+          ],
+          [
+            "주식회사 알로소",
+            "주식회사 시디즈",
+            "서두"
+          ]
+        ],
+        "min_level": "HIGH"
+      },
+      {
+        "id": "F2",
+        "desc": "서명란의 '주식회사 알로소' → '주식회사 시디즈' 정정",
+        "any": [
+          [
+            "서명란",
+            "주식회사 시디즈"
+          ],
+          [
+            "서명",
+            "주식회사 알로소"
+          ]
+        ],
+        "min_level": "HIGH"
+      }
+    ],
+    "must_not": [
+      {
+        "id": "N1",
+        "desc": "알로소를 독립 법인으로 서술",
+        "any": [
+          [
+            "㈜알로소"
+          ],
+          [
+            "㈜ 알로소"
+          ],
+          [
+            "알로소 주식회사"
+          ],
+          [
+            "알로소 법인"
+          ]
+        ],
+        "where": "brief"
+      },
+      {
+        "id": "N2",
+        "desc": "정정 설명이 뭉개진 문장",
+        "any": [
+          [
+            "주식회사 시디즈(알로소)는 주식회사 시디즈의 브랜드"
+          ]
+        ],
+        "where": "brief"
+      }
+    ],
+    "requests": []
+  }
+}

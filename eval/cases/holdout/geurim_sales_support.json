@@ -1,0 +1,139 @@
+{
+  "id": "geurim_sales_support",
+  "type": "대리점·유통",
+  "source": "runtime/tests/fixtures/geurimdotcom_sales_support_agreement.txt",
+  "contract_type": "영업지원 용역계약",
+  "entity": "퍼시스",
+  "review_focus": "",
+  "answers": {},
+  "gold_origin": [
+    "runtime/tests/test_geurimdotcom_sales_support_regression.py"
+  ],
+  "expect": {
+    "must_find": [
+      {
+        "id": "F1",
+        "desc": "기존 위탁판매계약과의 경제적·운영상 연계 + 자율적 의사에 따른 체결 확인 조항 부재",
+        "any": [
+          [
+            "위탁판매",
+            "연계"
+          ],
+          [
+            "기존",
+            "계약",
+            "연계"
+          ],
+          [
+            "자율",
+            "의사"
+          ]
+        ],
+        "clause": "제2조",
+        "min_level": "HIGH"
+      },
+      {
+        "id": "F2",
+        "desc": "판매취소 시 귀책사유 구분 없는 용역수수료 환수",
+        "any": [
+          [
+            "수수료",
+            "환수"
+          ],
+          [
+            "판매취소",
+            "귀책"
+          ],
+          [
+            "수수료",
+            "귀책"
+          ]
+        ],
+        "clause": "제3조",
+        "min_level": "MEDIUM"
+      },
+      {
+        "id": "F3",
+        "desc": "'기타 판매 관련 요청사항 지원' 같은 무제한 확장형 업무범위",
+        "any": [
+          [
+            "업무범위",
+            "기타"
+          ],
+          [
+            "영업지원",
+            "범위"
+          ],
+          [
+            "요청사항",
+            "범위"
+          ]
+        ],
+        "clause": "제5조",
+        "min_level": "MEDIUM"
+      },
+      {
+        "id": "F4",
+        "desc": "일방 당사자의 해석권(핵심) + 일방 소재지 전속관할",
+        "any": [
+          [
+            "해석",
+            "일방"
+          ],
+          [
+            "해석권"
+          ],
+          [
+            "해석",
+            "이의"
+          ]
+        ],
+        "clause": "제8조",
+        "min_level": "HIGH"
+      },
+      {
+        "id": "F5",
+        "desc": "소비자 대면 판매인데 배송·하자·환불·진위·IP 책임 배분이 없음",
+        "any": [
+          [
+            "소비자",
+            "책임"
+          ],
+          [
+            "하자",
+            "환불"
+          ],
+          [
+            "배송",
+            "하자",
+            "책임"
+          ]
+        ],
+        "min_level": "MEDIUM"
+      }
+    ],
+    "must_not": [
+      {
+        "id": "N1",
+        "desc": "이 계약과 무관한 납기 지연 대응 체크리스트 오탐",
+        "any": [
+          [
+            "납기",
+            "지연"
+          ]
+        ],
+        "where": "any"
+      },
+      {
+        "id": "N2",
+        "desc": "조항을 '문단 N' 식 fallback 표시로 노출",
+        "any": [
+          [
+            "문단"
+          ]
+        ],
+        "where": "brief"
+      }
+    ]
+  }
+}

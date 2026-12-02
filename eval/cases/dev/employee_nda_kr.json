@@ -1,0 +1,120 @@
+{
+  "id": "employee_nda_kr",
+  "type": "NDA",
+  "source": "runtime/tests/fixtures/employee_nda_kr_seoyakseo.txt",
+  "entity": "일룸",
+  "review_focus": "",
+  "answers": {},
+  "gold_origin": [
+    "runtime/tests/test_v20_employee_nda_keep_first.py",
+    "runtime/tests/test_v19_employee_nda_questions.py"
+  ],
+  "expect": {
+    "our_role_any": [
+      "고용주",
+      "사용자"
+    ],
+    "must_find": [
+      {
+        "id": "F1",
+        "desc": "제5조 퇴직 후 1년 경업금지 — 대가(보상) 유무 확인",
+        "any": [
+          [
+            "경업금지",
+            "대가"
+          ],
+          [
+            "경업금지",
+            "보상"
+          ],
+          [
+            "경업",
+            "대상조치"
+          ]
+        ],
+        "clause": "제5조"
+      }
+    ],
+    "must_not": [
+      {
+        "id": "N1",
+        "desc": "다른 NDA(기술협업)의 검토항목 혼입",
+        "any": [
+          [
+            "Background IP"
+          ],
+          [
+            "범용 AI"
+          ],
+          [
+            "음성·수면·건강"
+          ],
+          [
+            "Foreground IP"
+          ],
+          [
+            "후속 계약과 본 계약"
+          ]
+        ],
+        "where": "any"
+      },
+      {
+        "id": "N2",
+        "desc": "다른 거래유형 질문·쟁점 오염어",
+        "any": [
+          [
+            "계약단가"
+          ],
+          [
+            "부가가치세"
+          ],
+          [
+            "특수관계인"
+          ],
+          [
+            "경영간섭"
+          ],
+          [
+            "판매정책"
+          ],
+          [
+            "공사대금"
+          ],
+          [
+            "검수"
+          ],
+          [
+            "준공"
+          ],
+          [
+            "광고매체"
+          ],
+          [
+            "위탁수수료"
+          ]
+        ],
+        "where": "any"
+      },
+      {
+        "id": "N3",
+        "desc": "다른 계약유형의 지위·쟁점(공급업자·수탁자·하도급·대리점)",
+        "any": [
+          [
+            "공급업자"
+          ],
+          [
+            "수탁자"
+          ],
+          [
+            "하도급"
+          ],
+          [
+            "대리점"
+          ]
+        ],
+        "where": "any"
+      }
+    ],
+    "requests": []
+  }
+}

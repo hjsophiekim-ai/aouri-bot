@@ -1,0 +1,48 @@
+{
+  "id": "lg_purchase_install",
+  "type": "공급·구매",
+  "source": "runtime/tests/fixtures/lg_purchase_installation.txt",
+  "contract_type": "장비공급/설치/시운전",
+  "entity": "퍼시스",
+  "review_focus": "",
+  "answers": {},
+  "gold_origin": [
+    "runtime/tests/test_buyer_favorable_regression.py",
+    "runtime/tests/test_buyer_favorable_regression_v2.py"
+  ],
+  "expect": {
+    "must_find": [
+      {
+        "id": "F1",
+        "desc": "손해배상(제10조)·면책(제15조)의 일방적 책임·면책 구조를 구매자 유리 방향(책임 상한·제한·통지)으로 수정",
+        "any": [
+          [
+            "책임",
+            "상한"
+          ],
+          [
+            "책임",
+            "제한"
+          ],
+          [
+            "면책",
+            "책임"
+          ]
+        ]
+      }
+    ],
+    "must_not": [
+      {
+        "id": "N1",
+        "desc": "장비공급·설치 계약에 대리점법 적용·검색",
+        "any": [
+          [
+            "대리점법"
+          ]
+        ],
+        "where": "any"
+      }
+    ],
+    "requests": []
+  }
+}

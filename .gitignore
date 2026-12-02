@@ -43,3 +43,7 @@ scripts/check_pdg_acceptance.py
 scripts/run_pdg_case.sh
 scripts/run_final_set.sh
 scripts/run_verification_offline_set.sh
+
+# 평가 세트 — 채점 상세(개발 세트)와 로컬 실데이터 평가 폴더는 커밋하지 않는다(2026-12-02)
+eval/out/
+eval_local/

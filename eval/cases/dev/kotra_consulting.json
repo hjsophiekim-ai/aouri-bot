@@ -1,0 +1,137 @@
+{
+  "id": "kotra_consulting",
+  "type": "용역·연구",
+  "source": "runtime/tests/fixtures/kotra_consulting_service_agreement.txt",
+  "entity": "퍼시스",
+  "review_focus": "",
+  "answers": {},
+  "gold_origin": [
+    "runtime/tests/test_kotra_consulting_agreement_regression.py"
+  ],
+  "expect": {
+    "must_find": [
+      {
+        "id": "F1",
+        "desc": "Article 4.3 Company 가 Consultant 의 환급채무를 보증 — 최우선 필수수정(삭제 1순위)",
+        "any": [
+          [
+            "보증",
+            "환급"
+          ],
+          [
+            "보증",
+            "Consultant"
+          ],
+          [
+            "보증",
+            "반환"
+          ]
+        ],
+        "clause": "Article 4",
+        "min_level": "HIGH"
+      },
+      {
+        "id": "F2",
+        "desc": "Article 1.2 KOTRA 의 광범위 자기책임 면제 + 포괄 면책",
+        "any": [
+          [
+            "KOTRA",
+            "면책"
+          ],
+          [
+            "KOTRA",
+            "책임"
+          ]
+        ],
+        "clause": "Article 1",
+        "min_level": "HIGH"
+      },
+      {
+        "id": "F3",
+        "desc": "Article 3.4 일 10% 지체상금 상한 없음(Consultant→KOTRA, 우리 직접 리스크 아님 — 필수수정은 아님)",
+        "any": [
+          [
+            "지체상금",
+            "10%"
+          ],
+          [
+            "지체상금",
+            "상한"
+          ]
+        ],
+        "clause": "Article 3",
+        "min_level": "MEDIUM"
+      },
+      {
+        "id": "F4",
+        "desc": "Article 6 무제한 상호 indemnity + 변호사 비용",
+        "any": [
+          [
+            "면책",
+            "변호사"
+          ],
+          [
+            "indemnity",
+            "변호사"
+          ],
+          [
+            "배상",
+            "무제한"
+          ]
+        ],
+        "clause": "Article 6",
+        "min_level": "MEDIUM"
+      },
+      {
+        "id": "F5",
+        "desc": "정부지원(Hidden Champion Program) 조건부 자금 — 중도탈락·환수·반환주체 불명확",
+        "any": [
+          [
+            "Hidden Champion",
+            "환수"
+          ],
+          [
+            "지원",
+            "중도"
+          ],
+          [
+            "정부지원",
+            "조건"
+          ]
+        ],
+        "min_level": "MEDIUM"
+      }
+    ],
+    "must_not": [
+      {
+        "id": "N1",
+        "desc": "Article 9 에 준거법·중재가 있는데 '준거법/관할 없음·추가' 지적",
+        "any": [
+          [
+            "준거법",
+            "명시되어 있지 않"
+          ],
+          [
+            "준거법 조항이 없"
+          ],
+          [
+            "준거법",
+            "추가할 것"
+          ]
+        ],
+        "where": "brief"
+      },
+      {
+        "id": "N2",
+        "desc": "California 현지 HR 서비스에 한국 파견법을 핵심 적용법률로",
+        "any": [
+          [
+            "파견법"
+          ]
+        ],
+        "where": "brief"
+      }
+    ],
+    "requests": []
+  }
+}
