@@ -136,7 +136,8 @@ def brief_from_meta(
     ensure_current(meta, clause_results, clauses)
     ff = meta.get("final_findings") if isinstance(meta.get("final_findings"), dict) else {}
     tracked = meta.get("tracked_source") if isinstance(meta.get("tracked_source"), dict) else {}
-    medium = list(medium_issues if medium_issues is not None else (ff.get("medium_issues") or []))
+    _ri = meta.get("redline_integrity") if isinstance(meta.get("redline_integrity"), dict) else {}
+    medium =list(medium_issues if medium_issues is not None else (ff.get("medium_issues") or []))
     # 국제계약 체크리스트의 LOW 항목(색상 기준·시험성적서·계좌 변경 검증 등)은 사업팀이 협상에서 함께 요청할 실무 항목이라
     # 전달본에 싣는다 — 화면·다운로드가 같은 목록을 쓰도록 여기서 한 번 더한다(2026-11-27).
     from runtime.review.output_filter import clause_results_to_review_issues
@@ -165,6 +166,8 @@ def brief_from_meta(
         verification=meta.get("verification_gate") if isinstance(meta.get("verification_gate"), dict) else None,
         commercial_terms=((meta.get("redline_integrity") or {}).get("commercial_terms")
                           if isinstance(meta.get("redline_integrity"), dict) else None),
+        our_labels=list(_ri.get("ours") or []),
+        their_labels=list(_ri.get("theirs") or []),
     )
 
 
@@ -257,9 +260,16 @@ RX_TOOL_STATUS = re.compile(
 def brief_delivery(brief: Any) -> dict[str, Any]:
     """사업팀 전달 가능 여부 — 법무 화면·다운로드 거부 응답에만 쓴다(전달본 본문에는 싣지 않는다)."""
     reasons = list(getattr(brief, "delivery_block_reasons", []) or [])
-    return {"blocked": bool(getattr(brief, "delivery_blocked", False)), "reasons": reasons,
-            "message": ("사업팀 전달본 보류 — 수정안 일부가 변경추적본에 반영되지 않았거나 필수 검증이 남았습니다. "
-                        "법무가 확인·재생성한 뒤 전달하십시오.") if reasons else ""}
+    qg = getattr(brief, "quality_gate", None) or {}
+    gate_hit = bool(qg.get("violations"))
+    msg = ""
+    if reasons:
+        msg = ("사업팀 전달본 보류 — 출력 품질 게이트에 걸린 항목이 있습니다(사유 목록 참고). 법무가 확인·수정한 뒤 전달하십시오."
+               if gate_hit else
+               "사업팀 전달본 보류 — 수정안 일부가 변경추적본에 반영되지 않았거나 필수 검증이 남았습니다. "
+               "법무가 확인·재생성한 뒤 전달하십시오.")
+    return {"blocked": bool(getattr(brief, "delivery_blocked", False)), "reasons": reasons, "message": msg,
+            "quality_gate": qg}
 
 
 def flow_sections(deal_flow: dict[str, Any] | None) -> list[list[Any]]:

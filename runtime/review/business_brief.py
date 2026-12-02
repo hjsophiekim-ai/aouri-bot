@@ -121,6 +121,8 @@ class BusinessBrief:
     #: 사업팀에 내보내면 안 되는 상태(변경추적본 반영 실패·검증 미해결) — 사유는 법무에게만(전달본 본문에 싣지 않는다)
     delivery_blocked: bool = False
     delivery_block_reasons: list[str] = field(default_factory=list)
+    #: 출력 직전 품질 게이트 결과(output_quality_gate) — 검사 항목·위반 수·위반 내용. 법무·평가용(전달본 본문에 싣지 않는다).
+    quality_gate: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -448,6 +450,8 @@ def build_business_brief(
     deal_scenarios: dict[str, Any] | None = None,
     verification: dict[str, Any] | None = None,
     commercial_terms: list[dict[str, Any]] | None = None,
+    our_labels: list[str] | None = None,
+    their_labels: list[str] | None = None,
 ) -> BusinessBrief:
     from runtime.review.requested_clause_review import dedupe_request_rows
 
@@ -1010,7 +1014,7 @@ def build_business_brief(
     title = "계약 검토 결과 (사업팀 전달본)"
     if filename:
         title += f" — {re.sub(r'^input_', '', _s(filename))}"
-    return BusinessBrief(
+    brief = BusinessBrief(
         title=title, verdict=verdict, conclusion=concl, requests=_merge_same_requests(reqs), revisions=revisions, checks=checks,
         general_checks=general, decisions=decisions, appendix=appendix, pending=pending, keep_count=keep_count, trace=trace,
         cards=cards, source_note=source_note,
@@ -1020,6 +1024,12 @@ def build_business_brief(
         delivery_blocked=bool(block),
         delivery_block_reasons=list(dict.fromkeys(block)),
     )
+    # 출력 직전 품질 게이트(2026-12-02) — 질문 미답변·원문에 없는 인용·가짜 공란·조항 참조 오류·수정 방향 위반·도구 메시지 노출
+    # 가운데 하나라도 걸리면 사업팀에 내보내지 않고 법무에게 넘긴다. 고치지 않는다 — 고치는 일은 앞 단계와 법무의 몫이다.
+    from runtime.review.output_quality_gate import apply_gate
+
+    apply_gate(brief, contract_text=_s(contract_text), clauses=clauses, ours=our_labels, theirs=their_labels)
+    return brief
 
 
 _RX_MUST_CONFIRM = re.compile(r"공란|미선택|미확정|미지정|미기재|선택형")
