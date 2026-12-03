@@ -31,7 +31,7 @@ def _fmt(v) -> str:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--ai", default="off", choices=["off", "prototype", "prototype:replay", "prototype:refresh"],
+    ap.add_argument("--ai", default="off", choices=["off", "prototype", "prototype:replay", "prototype:refresh", "counsel"],
                     help="off=기존 엔진(LLM 없음) / prototype=시제품(Claude, 저장본 있으면 재사용) / prototype:replay=저장본만")
     ap.add_argument("--estimate", action="store_true", help="시제품 예상 비용·시간만 출력하고 호출하지 않는다")
     ap.add_argument("--judge", default="", choices=["", "live", "replay"],

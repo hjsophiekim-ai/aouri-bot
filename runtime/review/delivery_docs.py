@@ -196,7 +196,14 @@ def finalize_review_meta(session: dict[str, Any], review_result: dict[str, Any],
                 from runtime.review.output_filter import build_final_findings as _bff_fc
 
                 _ct = str(((meta.get("canonical_state") or {}).get("contract_type")) or "general")
-                meta["final_findings"] = _bff_fc(review_result.get("clause_results") or [], contract_type_code=_ct, include_low=False)
+                if (meta.get("counsel_engine") or {}).get("used"):
+                    # 사내변호사 엔진 결과는 기존 엔진 필터로 다시 거르지 않는다 — 고친 수정안만 반영된 같은 목록을 쓴다
+                    _crs = [c for c in review_result.get("clause_results") or [] if isinstance(c, dict)]
+                    meta["final_findings"] = {**(meta.get("final_findings") or {}),
+                                              "high_issues": [c for c in _crs if str(c.get("risk_tier")) == "HIGH"],
+                                              "medium_issues": [c for c in _crs if str(c.get("risk_tier")) in ("MEDIUM", "LOW")]}
+                else:
+                    meta["final_findings"] = _bff_fc(review_result.get("clause_results") or [], contract_type_code=_ct, include_low=False)
             except Exception as _exc:  # noqa: BLE001
                 meta["final_findings_rebuild_error"] = str(_exc)
         # 검토서에 보이는 수정안이 Word 에 재생성 후에도 없으면 최종본 출력을 막는다(2026-11-12) — 클린본 다운로드 거부·표지

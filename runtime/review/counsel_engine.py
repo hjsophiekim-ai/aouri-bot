@@ -1,0 +1,256 @@
+"""사내변호사형 검토 엔진 — 심층 검토의 주 경로(2026-12-03).
+
+기존 엔진은 룰·키워드로 쟁점을 만든 뒤 17개 남짓한 강등·삭제 게이트로 거르는 구조라, 근거 있는 쟁점까지
+깎여 사업팀 전달본에 1~2건만 남는 일이 반복됐다(docs/review_output/159). 이 모듈은 심층 검토(AI 사용)일 때
+그 대신 다음 절차로 검토 결과를 만든다.
+
+  1. 절차 지침(runtime/prototype/procedure.md) + 계약 원문 전체 + 별첨 이미지 → 정형 JSON 한 번 호출
+     (거래 구조 → 활동별 규제 → 질문 답변 → 전 조항 판정 → 쟁점·수정 문구 → 자기 점검)
+  2. 원문 근거 검증 하나로 거른다(runtime.prototype.review.to_review)
+     · 인용이 원문에 없는 쟁점은 싣지 않는다
+     · 바꿀 문장이 원문에 없거나 우리 보호를 약하게 만드는 수정 문구는 걷어 낸다
+     · 원문에 없는 상업조건 숫자는 [ ] 로 바꾼다
+  3. 전 조항 판정 누락 검사 — 계약서의 조(條) 가운데 판정 기록이 없는 조가 있으면 그 조만 한 번 더 판정시킨다
+  3-1. 시니어 재검토 — 1차가 '유지'로 넘긴 조를 반대 입장에서 다시 보고 놓친 쟁점만 더한다(같은 원문 근거 검증을 거친다)
+  4. 결과를 기존 clause_results / user_review_coverage 형식으로 넘겨, 변경추적본·검증·전달본 생성기는 그대로 쓴다
+
+AI 를 쓰지 않는 빠른 검토·회귀 시험·평가(ai=off)는 이 모듈을 거치지 않는다(기존 엔진 그대로).
+호출이 실패하면(키 없음·비용 상한·응답 오류) 기존 엔진 결과를 그대로 두고 실패 사유만 meta 에 남긴다.
+
+환경변수
+  REVIEW_ENGINE   auto(기본) | counsel | legacy
+                  auto    — 제공자 키가 있으면 사내변호사 엔진, 없으면 기존 엔진
+                  counsel — 사내변호사 엔진(실패 시 기존 엔진 결과 + 실패 기록)
+                  legacy  — 기존 엔진만
+  COUNSEL_SECOND_PASS  on(기본) | off — 시니어 재검토(1차가 '유지'로 넘긴 조를 다시 보고 놓친 쟁점만 더한다)
+  COUNSEL_PROVIDER  anthropic | openai (없으면 ANTHROPIC_API_KEY 가 있으면 anthropic, 없고 OPENAI_API_KEY 가 있으면 openai)
+"""
+from __future__ import annotations
+
+import logging
+import os
+import re
+from typing import Any
+
+logger = logging.getLogger(__name__)
+
+#: 조(條) 머리 — "제5조", "제 5 조의 2", "제5조의2", "제5의2조", "Article 5". 조 안의 참조("제5조에 따라")와
+#: 구별하려고 줄 첫머리에 있는 것만 센다.
+_RX_ARTICLE_HEAD = re.compile(
+    r"^\s*(?:제\s*(\d+)\s*(?:조\s*(?:의\s*(\d+))?|의\s*(\d+)\s*조))(?=\s*[\(（【\[]|\s*$|\s+\S)", re.M)
+_RX_ARTICLE_REF = re.compile(r"제\s*(\d+)\s*(?:조\s*(?:의\s*(\d+))?|의\s*(\d+)\s*조)")
+_RX_EN_ARTICLE_HEAD = re.compile(r"^\s*(?:Article|ARTICLE|Section|SECTION)\s+(\d+)(?:\.(\d+))?\b", re.M)
+
+
+def _key(num: str, sub: str | None) -> str:
+    return f"{int(num)}-{int(sub)}" if sub else str(int(num))
+
+
+def article_keys(contract_text: str) -> list[str]:
+    """계약서 본문의 조 목록(나온 순서, 중복 제거). '5', '5-2' 형식."""
+    out: list[str] = []
+    for m in _RX_ARTICLE_HEAD.finditer(contract_text or ""):
+        k = _key(m.group(1), m.group(2) or m.group(3))
+        if k not in out:
+            out.append(k)
+    if not out:
+        for m in _RX_EN_ARTICLE_HEAD.finditer(contract_text or ""):
+            k = _key(m.group(1), None)
+            if k not in out:
+                out.append(k)
+    return out
+
+
+def swept_keys(clause_sweep: list[dict[str, Any]] | None) -> set[str]:
+    keys: set[str] = set()
+    for row in clause_sweep or []:
+        path = str((row or {}).get("clause_path") or "")
+        for m in _RX_ARTICLE_REF.finditer(path):
+            keys.add(_key(m.group(1), m.group(2) or m.group(3)))
+        for m in re.finditer(r"(?:Article|Section)\s+(\d+)", path, re.I):
+            keys.add(_key(m.group(1), None))
+    return keys
+
+
+def _label(k: str) -> str:
+    n, _, sub = k.partition("-")
+    return f"제{n}조의{sub}" if sub else f"제{n}조"
+
+
+# ── 엔진 선택 ────────────────────────────────────────────────────────────────
+
+def pick_provider() -> str | None:
+    forced = (os.environ.get("COUNSEL_PROVIDER") or "").strip().lower()
+    has = {"anthropic": bool((os.environ.get("ANTHROPIC_API_KEY") or "").strip()),
+           "openai": bool((os.environ.get("OPENAI_API_KEY") or "").strip())}
+    if forced in has:
+        return forced if has[forced] else None
+    if has["anthropic"]:
+        return "anthropic"
+    if has["openai"]:
+        return "openai"
+    return None
+
+
+def engine_mode() -> str:
+    m = (os.environ.get("REVIEW_ENGINE") or "auto").strip().lower()
+    return m if m in ("auto", "counsel", "legacy") else "auto"
+
+
+def should_run() -> tuple[bool, str]:
+    mode = engine_mode()
+    if mode == "legacy":
+        return False, "REVIEW_ENGINE=legacy"
+    if pick_provider() is None:
+        return False, "검토 모델 키 없음(ANTHROPIC_API_KEY / OPENAI_API_KEY)"
+    return True, ""
+
+
+# ── 실행 ────────────────────────────────────────────────────────────────────
+
+def _sweep_followup_focus(review_focus: str, missing: list[str]) -> str:
+    labels = ", ".join(_label(k) for k in missing)
+    return ((review_focus or "").rstrip() + "\n\n" if review_focus else "") + (
+        f"[보완 지시] 앞선 검토에서 다음 조를 판정하지 않았다: {labels}. "
+        "이번에는 이 조들만 절차 5단계(전 조항 판정) 기준으로 판정해 clause_sweep 에 남기고, "
+        "수정·삭제·확인으로 판정한 조만 issues 에 쓴다. 다른 조의 쟁점과 질문 답변은 다시 쓰지 않는다(answers 는 빈 배열).")
+
+
+def second_pass_enabled() -> bool:
+    return (os.environ.get("COUNSEL_SECOND_PASS") or "on").strip().lower() not in ("0", "off", "false", "no")
+
+
+def _challenge_focus(review_focus: str, out: dict[str, Any]) -> str:
+    """시니어 재검토 지시 — 첫 검토가 '유지'로 넘긴 조를 반대 입장에서 다시 본다(같은 절차·같은 출력 형식)."""
+    kept = [str(r.get("clause_path") or "") for r in out.get("clause_sweep") or [] if str(r.get("verdict")) == "유지"]
+    found = [f"- {i.get('clause_path')}: {i.get('title')}" for i in out.get("issues") or []]
+    return ((review_focus or "").rstrip() + "\n\n" if review_focus else "") + (
+        "[시니어 재검토 지시] 아래는 주니어 변호사의 1차 검토 결과다. 당신은 이를 감수하는 시니어 사내변호사다.\n"
+        "1차 검토가 찾은 쟁점:\n" + ("\n".join(found) or "- (없음)") + "\n"
+        "1차 검토가 '유지'로 판정한 조: " + (", ".join(kept) or "(없음)") + "\n"
+        "'유지'로 판정된 조를 하나씩 다시 읽고 다음을 확인하라: ① 우리에게만 불리하거나 상대방에게만 유리한 권리·의무(일방 해지권, "
+        "일방 상계·차감, 책임의 일방 전가, 기한의 이익 상실, 무제한 책임) ② 기준·금액·기한·절차가 정해지지 않아 분쟁이 될 부분 "
+        "③ 다른 조항·별첨·금액과 맞지 않는 부분(조항 참조 번호, 합계, 비율, 거래 구조와 다른 대금·세금계산서·수금 주체) "
+        "④ 거래 구조상 적용되는 법령의 금지·의무 위반 소지(요건이 거래 사실로 확인될 때만). "
+        "1차 검토가 놓친 쟁점만 issues 에 새로 쓴다. 1차 검토에 이미 있는 쟁점은 다시 쓰지 않는다. 문제가 없으면 issues 를 빈 배열로 둔다. "
+        "통상적이고 우리에게 해가 없는 조항은 쟁점으로 만들지 않는다. answers 는 빈 배열로 둔다. "
+        "clause_sweep 에는 다시 본 조의 최종 판정을 남긴다.")
+
+
+def _merge(first: dict[str, Any], extra: dict[str, Any], prefix: str = "S") -> dict[str, Any]:
+    out = dict(first)
+    have = {str(i.get("id")) for i in first.get("issues") or []}
+    seen = {(str(i.get("clause_path")), str(i.get("quote")).strip()) for i in first.get("issues") or []
+            if str(i.get("quote") or "").strip()}
+    add = []
+    for n, it in enumerate(extra.get("issues") or [], 1):
+        it = dict(it)
+        if (str(it.get("clause_path")), str(it.get("quote") or "").strip()) in seen:
+            continue   # 같은 조·같은 인용 — 이미 있는 쟁점
+        if str(it.get("id")) in have or not str(it.get("id") or "").strip():
+            it["id"] = f"{prefix}{n}"
+        have.add(str(it["id"]))
+        add.append(it)
+    out["issues"] = list(first.get("issues") or []) + add
+    out["clause_sweep"] = list(first.get("clause_sweep") or []) + list(extra.get("clause_sweep") or [])
+    out["confirm_questions"] = list(first.get("confirm_questions") or []) + [
+        q for q in extra.get("confirm_questions") or [] if q not in (first.get("confirm_questions") or [])]
+    return out
+
+
+def review(*, contract_text: str, entity: str, review_focus: str, answers: dict[str, Any] | None,
+           source_docx: bytes | None = None, call: Any = None) -> dict[str, Any]:
+    """사내변호사 엔진 실행. 반환: {'result': ProtoResult, 'output', 'coverage': {...}, 'usd', 'seconds', 'provider', 'model'}.
+    call: 모델 호출 함수(시험에서 바꿔 끼운다) — 기본 runtime.prototype.review.call_claude."""
+    from runtime.prototype import review as P
+
+    call = call or P.call_claude
+    provider = pick_provider()
+    kw = dict(contract_text=contract_text, entity=entity or "", answers=dict(answers or {}),
+              source_path=source_docx, provider=provider)
+    rec = call(review_focus=review_focus or "", **kw)
+    out = rec["output"]
+    usd, secs = float(rec.get("usd") or 0.0), float(rec.get("seconds") or 0.0)
+
+    arts = article_keys(contract_text)
+    missing = [k for k in arts if k not in swept_keys(out.get("clause_sweep"))]
+    followup = None
+    if missing:
+        try:
+            rec2 = call(review_focus=_sweep_followup_focus(review_focus, missing), **kw)
+            out = _merge(out, rec2["output"])
+            usd += float(rec2.get("usd") or 0.0)
+            secs += float(rec2.get("seconds") or 0.0)
+            followup = {"asked": [_label(k) for k in missing]}
+        except Exception as exc:  # noqa: BLE001 - 보완 판정 실패는 첫 결과를 버리지 않는다
+            followup = {"asked": [_label(k) for k in missing], "error": str(exc)[:300]}
+    challenge = None
+    if second_pass_enabled():
+        try:
+            n0 = len(out.get("issues") or [])
+            rec3 = call(review_focus=_challenge_focus(review_focus, out), **kw)
+            out = _merge(out, rec3["output"], prefix="R")
+            usd += float(rec3.get("usd") or 0.0)
+            secs += float(rec3.get("seconds") or 0.0)
+            challenge = {"added": len(out.get("issues") or []) - n0}
+        except Exception as exc:  # noqa: BLE001 - 재검토 실패는 1차 결과를 버리지 않는다
+            challenge = {"error": str(exc)[:300]}
+    still = [k for k in arts if k not in swept_keys(out.get("clause_sweep"))]
+    pr = P.to_review(out, contract_text=contract_text)
+    coverage = {"articles": len(arts), "judged": len(arts) - len(still),
+                "unjudged": [_label(k) for k in still], "followup": followup, "senior_challenge": challenge}
+    pr.meta["prototype"]["sweep_coverage"] = coverage
+    return {"result": pr, "output": out, "coverage": coverage, "usd": round(usd, 4), "seconds": round(secs, 1),
+            "provider": rec.get("provider") or provider, "model": rec.get("model"), "cached": bool(rec.get("cached"))}
+
+
+def apply(*, clause_results: list[dict[str, Any]], meta: dict[str, Any], run: dict[str, Any]) -> list[dict[str, Any]]:
+    """기존 엔진 결과(clause_results·meta)를 사내변호사 엔진 결과로 바꾼다. 새 clause_results 를 돌려준다.
+    기존 엔진의 결과는 버리지 않고 meta['legacy_engine'] 에 건수만 남긴다(법무 비교용)."""
+    pr = run["result"]
+    crs = pr.clause_results
+    high = [c for c in crs if str(c.get("risk_tier")) == "HIGH"]
+    med = [c for c in crs if str(c.get("risk_tier")) == "MEDIUM"]
+    low = [c for c in crs if str(c.get("risk_tier")) == "LOW"]
+    general = [{"what": q, "who": "사업부", "when": "서명 전"} for q in (pr.meta["prototype"].get("confirm_questions") or [])
+               if str(q).strip()]
+    if general and crs:
+        crs[0].setdefault("brief_checks", []).extend(general)
+    meta["legacy_engine"] = {"clause_results": len(clause_results),
+                             "high": sum(1 for c in clause_results if isinstance(c, dict) and str(c.get("risk_tier")).upper() == "HIGH")}
+    meta["user_review_coverage"] = pr.coverage
+    meta["final_findings"] = {"high_issues": high, "medium_issues": med + low, "top_risks": high[:5],
+                              "source": "counsel_engine"}
+    meta["party_role"] = {**(meta.get("party_role") or {}), **pr.meta["party_role"]} \
+        if isinstance(meta.get("party_role"), dict) else pr.meta["party_role"]
+    # 기존 엔진의 거래 판단·시나리오 서술은 다른 쟁점 목록을 전제로 쓴 것이라 섞으면 서로 어긋난다
+    for k in ("deal_assessment", "deal_scenarios", "overall_recommendation"):
+        meta.pop(k, None)
+    meta["counsel_engine"] = {"used": True, "provider": run.get("provider"), "model": run.get("model"),
+                              "usd": run.get("usd"), "seconds": run.get("seconds"), "cached": run.get("cached"),
+                              "issues": len(crs), "high": len(high), "medium": len(med), "low": len(low),
+                              "dropped": pr.dropped, "sweep_coverage": run.get("coverage"),
+                              **{k: pr.meta["prototype"].get(k) for k in
+                                 ("deal_summary", "money_flows", "regulatory", "clause_sweep", "confirm_questions")}}
+    return crs
+
+
+def try_apply(*, clause_results: list[dict[str, Any]], meta: dict[str, Any], contract_text: str, entity: str,
+              review_focus: str | None, answers: dict[str, Any] | None, source_docx: bytes | None = None,
+              call: Any = None) -> list[dict[str, Any]]:
+    """실행 조건이 맞으면 엔진을 돌려 결과를 바꾸고, 아니면(또는 실패하면) 기존 결과를 그대로 돌려준다."""
+    ok, why = should_run() if call is None else (True, "")
+    if not ok:
+        meta["counsel_engine"] = {"used": False, "reason": why}
+        return clause_results
+    try:
+        run = review(contract_text=contract_text, entity=entity, review_focus=review_focus or "", answers=answers,
+                     source_docx=source_docx, call=call)
+    except Exception as exc:  # noqa: BLE001 - 실패하면 기존 엔진 결과로 계속
+        logger.warning("counsel engine failed — legacy result kept: %s", exc)
+        meta["counsel_engine"] = {"used": False, "reason": "실행 실패 — 기존 엔진 결과 사용", "error": str(exc)[:500]}
+        return clause_results
+    return apply(clause_results=clause_results, meta=meta, run=run)
+
+
+__all__ = ["apply", "article_keys", "engine_mode", "pick_provider", "review", "should_run", "swept_keys", "try_apply"]

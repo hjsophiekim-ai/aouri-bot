@@ -29,10 +29,11 @@ def _s(v: Any) -> str:
     return "" if v is None else str(v)
 
 
-def load_config() -> dict[str, Any]:
+def load_config(provider: str | None = None) -> dict[str, Any]:
     cfg = json.loads((HERE / "config.json").read_text(encoding="utf-8"))
     # 제공자: 기본 Claude. PROTOTYPE_PROVIDER=openai 는 연결 확인·비교 전용(평가자는 항상 Claude)
-    cfg["provider"] = (os.environ.get("PROTOTYPE_PROVIDER") or cfg.get("provider") or "anthropic").strip().lower()
+    # provider 인자는 운영 엔진(runtime.review.counsel_engine)이 키 유무로 고른 값이다 — 환경변수보다 우선한다.
+    cfg["provider"] = (provider or os.environ.get("PROTOTYPE_PROVIDER") or cfg.get("provider") or "anthropic").strip().lower()
     if os.environ.get("AI_MODEL_REASONING"):
         cfg["model"] = os.environ["AI_MODEL_REASONING"]
     elif cfg["provider"] == "openai":
@@ -88,14 +89,28 @@ SCHEMA: dict[str, Any] = _obj({
 
 # ── 입력 ────────────────────────────────────────────────────────────────────
 
-def docx_images(path: Path | None) -> list[tuple[str, bytes]]:
-    """판독할 이미지 — 표·글자가 있을 법한 큰 이미지만. 서명·직인·로고(작거나 정사각형에 가까운 것)는 보내지 않는다."""
-    if path is None or path.suffix.lower() != ".docx":
-        return []
+def docx_images(path: Path | bytes | None) -> list[tuple[str, bytes]]:
+    """판독할 이미지 — 표·글자가 있을 법한 큰 이미지만. 서명·직인·로고(작거나 정사각형에 가까운 것)는 보내지 않는다.
+    path 는 docx 파일 경로 또는 docx 원본 bytes(업로드 세션에 저장된 원본)."""
+    import io
     import zipfile
 
+    if path is None:
+        return []
+    if isinstance(path, (bytes, bytearray)):
+        if not path[:2] == b"PK":
+            return []
+        src: Any = io.BytesIO(bytes(path))
+    else:
+        if path.suffix.lower() != ".docx":
+            return []
+        src = path
     out: list[tuple[str, bytes]] = []
-    with zipfile.ZipFile(path) as z:
+    try:
+        zf = zipfile.ZipFile(src)
+    except zipfile.BadZipFile:
+        return []
+    with zf as z:
         for n in sorted(z.namelist()):
             if not re.match(r"word/media/.+\.(png|jpe?g)$", n, re.I):
                 continue
@@ -171,9 +186,10 @@ class ReplayMiss(RuntimeError):
 
 
 def call_claude(*, contract_text: str, entity: str, review_focus: str, answers: dict[str, Any],
-                source_path: Path | None = None, mode: str = "live") -> dict[str, Any]:
+                source_path: Path | bytes | None = None, mode: str = "live",
+                provider: str | None = None) -> dict[str, Any]:
     """{'output': 정형 결과, 'usage': {...}, 'usd': 실제 비용, 'seconds', 'cached': bool, 'key'}."""
-    cfg = load_config()
+    cfg = load_config(provider)
     images = docx_images(source_path)
     key = cache_key(cfg, contract_text=contract_text, images=images, entity=entity, review_focus=review_focus,
                     answers=answers)
@@ -206,17 +222,27 @@ def call_claude(*, contract_text: str, entity: str, review_focus: str, answers: 
     content.append({"type": "text", "text": user_text(contract_text=contract_text, entity=entity,
                                                       review_focus=review_focus, answers=answers)})
     t0 = time.perf_counter()
-    with client.beta.messages.stream(
-        model=cfg["model"],
-        max_tokens=cfg["max_tokens"],
-        betas=["server-side-fallback-2026-07-01"],
-        fallbacks="default",
-        system=[{"type": "text", "text": procedure_text(), "cache_control": {"type": "ephemeral"}}],
-        thinking={"type": "adaptive"},
-        output_config={"effort": cfg.get("effort", "high"), "format": {"type": "json_schema", "schema": SCHEMA}},
-        messages=[{"role": "user", "content": content}],
-    ) as stream:
-        msg = stream.get_final_message()
+    # 긴 응답을 받는 도중 사내망·프록시가 연결을 끊는 일이 있다(2026-12-03 실측: WinError 10054).
+    # 스트림 중간 끊김은 SDK 가 재시도하지 않으므로 여기서 다시 요청한다(최대 3회, 간격을 늘려 가며).
+    msg = None
+    for attempt in range(3):
+        try:
+            with client.beta.messages.stream(
+                model=cfg["model"],
+                max_tokens=cfg["max_tokens"],
+                betas=["server-side-fallback-2026-07-01"],
+                fallbacks="default",
+                system=[{"type": "text", "text": procedure_text(), "cache_control": {"type": "ephemeral"}}],
+                thinking={"type": "adaptive"},
+                output_config={"effort": cfg.get("effort", "high"), "format": {"type": "json_schema", "schema": SCHEMA}},
+                messages=[{"role": "user", "content": content}],
+            ) as stream:
+                msg = stream.get_final_message()
+            break
+        except Exception as exc:  # noqa: BLE001
+            if attempt == 2 or not _is_network_drop(exc):
+                raise
+            time.sleep(5 * (attempt + 1))
     secs = round(time.perf_counter() - t0, 1)
     if msg.stop_reason == "refusal":
         raise RuntimeError(f"모델이 거절함: {getattr(msg, 'stop_details', None)}")
@@ -240,6 +266,24 @@ def call_claude(*, contract_text: str, entity: str, review_focus: str, answers: 
     return {**rec, "cached": False, "key": key}
 
 
+def _is_network_drop(exc: BaseException) -> bool:
+    """연결 끊김·시간 초과처럼 다시 요청하면 풀릴 수 있는 오류인가(인증·요청 형식 오류는 아니다)."""
+    try:
+        import anthropic
+
+        if isinstance(exc, (anthropic.APIConnectionError, anthropic.APITimeoutError, anthropic.InternalServerError)):
+            return True
+    except Exception:  # noqa: BLE001
+        pass
+    seen: BaseException | None = exc
+    while seen is not None:
+        if isinstance(seen, (ConnectionError, TimeoutError)) or type(seen).__name__ in (
+                "ReadError", "RemoteProtocolError", "ReadTimeout", "ConnectError"):
+            return True
+        seen = seen.__cause__ or seen.__context__
+    return False
+
+
 def _call_openai(cfg: dict[str, Any], *, images: list[tuple[str, bytes]], est: dict[str, Any], text: str) -> dict[str, Any]:
     """비교·연결 확인 전용(PROTOTYPE_PROVIDER=openai). 같은 절차 지침·출력 형식·원문 근거 검증을 쓴다."""
     from urllib.error import HTTPError
@@ -259,6 +303,10 @@ def _call_openai(cfg: dict[str, Any], *, images: list[tuple[str, bytes]], est: d
                "messages": [{"role": "system", "content": procedure_text()}, {"role": "user", "content": content}],
                "response_format": {"type": "json_schema",
                                    "json_schema": {"name": "review", "strict": True, "schema": SCHEMA}}}
+    if not re.match(r"^(o\d|gpt-5)", str(cfg["model"])):
+        # 추론 모델이 아니면 같은 입력에 같은 결과가 나오도록 온도 0·고정 시드(재현성)
+        payload["temperature"] = 0
+        payload["seed"] = 20261203
     req = Request("https://api.openai.com/v1/chat/completions", method="POST",
                   data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
                   headers={"Content-Type": "application/json; charset=utf-8", "Authorization": f"Bearer {key}"})

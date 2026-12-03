@@ -106,6 +106,22 @@ def run_engine(case: Case, *, ai: str = "off") -> tuple[Any, Any, str]:
                               proto={"usd": rec["usd"], "cached": rec["cached"], "seconds": rec["seconds"],
                                      "usage": rec["usage"], "dropped": len(pr.dropped)})
         return res, brief, text
+    if ai == "counsel":
+        # 운영 심층 검토와 같은 엔진(1차 검토 + 전 조항 판정 누락 보완 + 시니어 재검토 + 원문 근거 검증)
+        from types import SimpleNamespace
+
+        from runtime.prototype import review as P
+        from runtime.review import counsel_engine as CE
+
+        docx = case.source.with_suffix(".docx")
+        run = CE.review(contract_text=text, entity=case.entity, review_focus=case.review_focus,
+                        answers=dict(case.answers or {}), source_docx=docx.read_bytes() if docx.exists() else None)
+        pr = run["result"]
+        brief = P.build_brief(pr, contract_text=text, clauses=extract_clauses(text)[0], answers=dict(case.answers or {}))
+        res = SimpleNamespace(clause_results=pr.clause_results, meta=pr.meta,
+                              proto={"usd": run["usd"], "cached": run["cached"], "seconds": run["seconds"],
+                                     "usage": {}, "dropped": len(pr.dropped)})
+        return res, brief, text
     if ai != "off":
         raise ValueError(f"알 수 없는 ai 모드: {ai}")
     res = build_clause_level_result(

@@ -26,6 +26,15 @@ def _coerce_float(v: Any, default: float) -> float:
         return default
 
 
+def _coerce_temperature(v: Any, default: float) -> float:
+    """온도는 0 도 유효하다(같은 입력에 같은 결과). 음수·숫자 아님만 기본값으로 되돌린다(2026-12-03)."""
+    try:
+        f = float(v)
+        return f if f >= 0 else default
+    except Exception:
+        return default
+
+
 def _coerce_int(v: Any, default: int) -> int:
     try:
         i = int(v)
@@ -51,7 +60,7 @@ def load_ai_config() -> AIConfig:
     anthropic_model = str(anthropic_model_raw).strip() if str(anthropic_model_raw).strip() else "claude-sonnet-4-20250514"
     anthropic_max_tokens = _coerce_int(os.getenv("ANTHROPIC_MAX_TOKENS", "4000"), 4000)
     anthropic_timeout = _coerce_float(os.getenv("ANTHROPIC_TIMEOUT", "90"), 90.0)
-    anthropic_temperature = _coerce_float(os.getenv("ANTHROPIC_TEMPERATURE", "0.2"), 0.2)
+    anthropic_temperature = _coerce_temperature(os.getenv("ANTHROPIC_TEMPERATURE", "0.2"), 0.2)
 
     # OpenAI config
     openai_key_raw = os.getenv("OPENAI_API_KEY")
@@ -60,7 +69,7 @@ def load_ai_config() -> AIConfig:
     openai_model = str(openai_model_raw).strip() if str(openai_model_raw).strip() else "gpt-4.1"
     openai_timeout = _coerce_float(os.getenv("OPENAI_TIMEOUT", "60"), 60.0)
     openai_max_tokens = _coerce_int(os.getenv("OPENAI_MAX_TOKENS", "4000"), 4000)
-    openai_temperature = _coerce_float(os.getenv("OPENAI_TEMPERATURE", "0.2"), 0.2)
+    openai_temperature = _coerce_temperature(os.getenv("OPENAI_TEMPERATURE", "0.2"), 0.2)
 
     # Provider selection
     if provider_env == "anthropic" and anthropic_key:

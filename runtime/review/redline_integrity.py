@@ -530,7 +530,13 @@ def _set_text(cr: dict[str, Any], new: str) -> None:
             ri["final_clause_text"] = new
 
 
+#: 계약 호칭 뒤 괄호로 법령상 지위를 밝힌 표기 — "갑(위탁자)", "을(수탁자)". 법령상 의무 주체를 정확히 쓴 것이므로
+#: 계약에 그 낱말이 없다는 이유로 다른 계약의 오염으로 보지 않는다(2026-12-03, docs/review_output/159 결함 4).
+_RX_ROLE_GLOSS = re.compile(r"(?<=[가-힣A-Za-z\)”\"])\s*[\(（]\s*(" + "|".join(_KO_LABELS) + r")\s*[\)）]")
+
+
 def _labels_missing(new: str, ctx: Ctx) -> list[str]:
+    new = _RX_ROLE_GLOSS.sub("", new or "")
     miss = []
     for lab in _KO_LABELS:
         if re.search(rf"(?<![가-힣]){lab}(?:은|는|이|가|의|에게|과|와|을|를|로|\s|$)", new) and not re.search(

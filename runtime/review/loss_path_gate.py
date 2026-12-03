@@ -18,6 +18,10 @@ from typing import Any
 
 _RX_HEDGED = re.compile(r"우려|모호|불명확|불분명|추상적|명확(?:화|하지)|가능성|소지|필요|미흡|불충분|여지|수\s*있(?:음|다)")
 _RX_LOSS = re.compile(r"손실|손해|미회수|회수\s*불가|배상|지급|비용|대금|보증금|금액|원")
+#: 구체적 결과 — 법정 제재·권리 상실·책임 무한. 이런 결과가 서술되면 "~할 수 있음" 같은 한국어 위험 서술의 통상 표현이
+#: 있어도 모호성 지적이 아니다(2026-12-03: 표시광고법 과징금 쟁점이 "수 있음" 때문에 HIGH→MEDIUM 으로 깎였다).
+_RX_CONCRETE = re.compile(r"과징금|과태료|시정\s*명령|벌금|벌칙|형사\s*처벌|징역|영업\s*정지|등록\s*취소|허가\s*취소|무효"
+                          r"|가산세|몰수|추징|권리[를을이가]?\s*(?:상실|잃)|기한의\s*이익|상한\s*(?:이\s*)?없|무제한|전액\s*배상")
 _TOPIC_WORDS = {
     "deposit": r"근저당|질권|보증금[^.]{0,20}(?:회수|반환|담보|보호)|담보",
     "guarantee": r"연대\s*보증|보증인|최고액|물상보증",
@@ -85,7 +89,7 @@ def apply_loss_path_gate(clause_results: list[dict[str, Any]], deal: dict[str, A
             continue
         risk = str(cr.get("our_company_risk") or cr.get("problem") or "")
         loss = str(cr.get("legal_business_reason") or "")
-        if _RX_HEDGED.search(risk) or not _RX_LOSS.search(loss):
+        if not _RX_CONCRETE.search(f"{risk} {loss}") and (_RX_HEDGED.search(risk) or not _RX_LOSS.search(loss)):
             reason = "손실 경로(사건 → 작동하지 않는 보호 → 손실) 미제시 — 모호성·가능성만으로 필수수정을 두지 않는다"
             cr["loss_path_gate_reason"] = reason
             cr["triage_reason"] = reason

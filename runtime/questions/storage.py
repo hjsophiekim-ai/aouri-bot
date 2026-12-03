@@ -356,6 +356,20 @@ def run_review_with_session(
     law_service = LawSearchService(cfg=law_cfg, cache=law_cache) if law_cfg.enabled and law_cfg.api_key else None
     cfg = load_ai_config()
     ai_provider = create_ai_provider(cfg) if is_ai_enabled(cfg) else None
+    # [사내변호사 엔진, 2026-12-03] 데모·업로드 세션 검토도 사내변호사 엔진이 정본이다. 이 엔진을 쓸 때는 기존 엔진의 조항별
+    # AI 호출을 끄고(같은 계약을 두 번 읽히지 않는다), 업로드한 docx 원본을 넘겨 별첨 이미지(표)까지 읽게 한다.
+    from runtime.review import counsel_engine as _counsel_mod
+
+    _use_counsel = _counsel_mod.should_run()[0]
+    _src_docx = None
+    if _use_counsel and doc.get("original_docx_b64"):
+        try:
+            import base64 as _b64
+
+            _src_docx = _b64.b64decode(doc["original_docx_b64"])
+        except Exception:  # noqa: BLE001
+            _src_docx = None
+    _legacy_ai = None if _use_counsel else ai_provider
     bundle = build_clause_level_result(
         service=service,
         entity=str(entity),
@@ -370,15 +384,17 @@ def run_review_with_session(
         margin_annotations=((doc.get("extraction") or {}).get("margin_annotations")
                             if isinstance(doc.get("extraction"), dict) else None),
         law_service=law_service,
-        ai_provider=ai_provider,
-        ai_model=cfg.model if ai_provider else None,
-        ai_timeout_sec=cfg.timeout_sec if ai_provider else None,
+        ai_provider=_legacy_ai,
+        ai_model=cfg.model if _legacy_ai else None,
+        ai_timeout_sec=cfg.timeout_sec if _legacy_ai else None,
         # Hybrid AI review schema (5-step reasoning + original_text_quote/
         # party_obligations/our_company_risk per item) needs more output
         # budget per chunk than the older rewrite-only schema did.
-        ai_max_tokens=min(max(cfg.max_tokens, 4000), 8000) if ai_provider else None,
-        ai_temperature=cfg.temperature if ai_provider else None,
+        ai_max_tokens=min(max(cfg.max_tokens, 4000), 8000) if _legacy_ai else None,
+        ai_temperature=cfg.temperature if _legacy_ai else None,
         max_clause_law_items=2,
+        source_docx_bytes=_src_docx,
+        counsel_engine=_use_counsel,
     )
     result = dict(bundle.review)
     result["clause_results"] = bundle.clause_results
@@ -417,6 +433,11 @@ def run_review_with_session(
         "used": ai_used,
         "detail": meta_ai,
     }
+    _ce = bundle.meta.get("counsel_engine") if isinstance(bundle.meta, dict) else None
+    if isinstance(_ce, dict):
+        result["ai"]["counsel_engine"] = _ce
+        if _ce.get("used"):
+            result["ai"].update({"enabled": True, "used": True, "provider": _ce.get("provider"), "model": _ce.get("model")})
     doc["review_result"] = result
     doc["review_result_sig"] = base_sig
     doc["updated_at"] = _utc_now_iso()

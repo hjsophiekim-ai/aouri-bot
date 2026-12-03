@@ -1006,6 +1006,21 @@ def create_handler(service: RuleQueryService):
                 return
 
             _deep_t0 = time.perf_counter()
+            # [사내변호사 엔진, 2026-12-03] 심층 검토는 절차 지침 + 원문 근거 검증 엔진이 정본이다. 이 엔진을 쓸 때는 기존 엔진의
+            # 조항별 AI 호출을 끈다(같은 계약을 두 번 읽혀 비용·시간만 늘고, 결과는 사내변호사 엔진 것으로 바뀐다).
+            from runtime.review import counsel_engine as _counsel_mod
+
+            _use_counsel = ai_mode != "off" and _counsel_mod.should_run()[0]
+            _src_docx = None
+            if _use_counsel and isinstance(session_id0, str) and session_id0.strip():
+                try:
+                    import base64 as _b64
+
+                    _b = (load_session(session_id0.strip()) or {}).get("original_docx_b64")
+                    _src_docx = _b64.b64decode(_b) if _b else None
+                except Exception:
+                    _src_docx = None
+            _legacy_ai = None if _use_counsel else ai_provider
             try:
                 bundle = build_clause_level_result(
                     service=service,
@@ -1016,12 +1031,14 @@ def create_handler(service: RuleQueryService):
                     answers=answers,
                     review_focus=(review_focus if isinstance(review_focus, str) else None),
                     law_service=law_service,
-                    ai_provider=ai_provider,
-                    ai_model=cfg.model if ai_provider else None,
-                    ai_timeout_sec=min(cfg.timeout_sec, 45.0) if ai_provider else None,
-                    ai_max_tokens=min(max(cfg.max_tokens, 2000), 3200) if ai_provider else None,
-                    ai_temperature=cfg.temperature if ai_provider else None,
+                    ai_provider=_legacy_ai,
+                    ai_model=cfg.model if _legacy_ai else None,
+                    ai_timeout_sec=min(cfg.timeout_sec, 45.0) if _legacy_ai else None,
+                    ai_max_tokens=min(max(cfg.max_tokens, 2000), 3200) if _legacy_ai else None,
+                    ai_temperature=cfg.temperature if _legacy_ai else None,
                     max_clause_law_items=1,
+                    source_docx_bytes=_src_docx,
+                    counsel_engine=_use_counsel,
                 )
             except Exception as exc:
                 _json_response(self, HTTPStatus.INTERNAL_SERVER_ERROR, {"error": sanitize_error_message(str(exc))})
@@ -1031,8 +1048,10 @@ def create_handler(service: RuleQueryService):
             _ct_code0 = str(_detailed_profile0.get("contract_type") or "") if isinstance(_detailed_profile0, dict) else ""
             result = dict(bundle.review)
             result["mode"] = "deep"
-            _deep_cr = _deep_gate(bundle.clause_results, _ct_code0)
-            if _ct_code0 == "dealer_rental_service_contract" and text:
+            _counsel_used = bool(((bundle.meta or {}).get("counsel_engine") or {}).get("used"))                 if isinstance(bundle.meta, dict) else False
+            # 사내변호사 엔진 결과는 유형별 기존 후처리(대리점 렌탈 전문 판정 교체·필수 이슈 주입)로 덮어쓰지 않는다
+            _deep_cr = list(bundle.clause_results) if _counsel_used else _deep_gate(bundle.clause_results, _ct_code0)
+            if _ct_code0 == "dealer_rental_service_contract" and text and not _counsel_used:
                 try:
                     from runtime.review.professional_assessment import run_professional_assessment as _prof_assess
                     _prof = _prof_assess(text=str(text), entity=str(entity or "퍼시스"))
@@ -1049,12 +1068,13 @@ def create_handler(service: RuleQueryService):
             # 고쳤으므로(이미 주입된 항목은 재삽입하지 않음) UI 저장 시점에도
             # 동일하게 호출해 두 경로가 같은 입력에서 출발하게 한다.
             try:
-                _deep_cr = _inject_mandatory_issues(
-                    full_text=str(text),
-                    clause_results=_deep_cr,
-                    contract_type_code=_ct_code0,
-                    clauses=list(bundle.clauses or []),
-                )
+                if not _counsel_used:
+                    _deep_cr = _inject_mandatory_issues(
+                        full_text=str(text),
+                        clause_results=_deep_cr,
+                        contract_type_code=_ct_code0,
+                        clauses=list(bundle.clauses or []),
+                    )
             except Exception:
                 pass
             from runtime.review.output_finalize import ensure_finding_ids as _ensure_finding_ids
@@ -1067,7 +1087,8 @@ def create_handler(service: RuleQueryService):
             # UI가 보고하는 카운트/finding 목록이 자기 자신의 clause_results와
             # 항상 일치하게 한다(이후 DOCX 경로도 같은 build_final_findings를
             # 같은 종류의 입력에 호출하므로 두 경로가 비교 가능해진다).
-            result["clause_meta"]["final_findings"] = _build_final_findings(_deep_cr, contract_type_code=_ct_code0)
+            if not _counsel_used:
+                result["clause_meta"]["final_findings"] = _build_final_findings(_deep_cr, contract_type_code=_ct_code0)
             # [False-negative 재확인, 2026-09-04 지시] — bundle.meta["self_check"]는
             # _deep_gate/mandatory 이슈 주입 이전에 계산돼, 그 사이 새로 생긴
             # finding을 반영하지 못한 채 "HIGH=0/MEDIUM=0인데 위험 키워드가
@@ -1152,6 +1173,12 @@ def create_handler(service: RuleQueryService):
                 "used": ai_used,
                 "detail": meta_ai,
             }
+            _ce = bundle.meta.get("counsel_engine") if isinstance(bundle.meta, dict) else None
+            if isinstance(_ce, dict):
+                result["ai"]["counsel_engine"] = _ce
+                if _ce.get("used"):
+                    result["ai"].update({"enabled": True, "used": True, "provider": _ce.get("provider"),
+                                         "model": _ce.get("model")})
             if persist:
                 repo.save_review(
                     entity=entity,

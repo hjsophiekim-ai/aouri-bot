@@ -3559,6 +3559,11 @@ def build_clause_level_result(
     ai_temperature: float | None,
     max_clause_law_items: int = 2,
     max_ai_clauses: int | None = None,
+    # 업로드한 docx 원본(별첨 이미지 판독용). 사내변호사 엔진만 쓴다.
+    source_docx_bytes: bytes | None = None,
+    # 사내변호사 엔진 사용 여부. None 이면 AI 를 쓰는 검토(ai_provider 있음)일 때만 쓴다. 서버 심층 검토는
+    # True + ai_provider=None 으로 불러 기존 엔진의 조항별 AI 호출을 건너뛴다(같은 계약을 두 번 읽히지 않는다).
+    counsel_engine: bool | None = None,
 ) -> ClauseLevelResult:
     if _contains_wordprocessingml_markers(text):
         meta = {
@@ -10139,6 +10144,28 @@ def build_clause_level_result(
         meta["review_status_detail"] = " / ".join(
             f"[{m.location}] {m.detail}" for m in _entity_resolution.mismatches[:5]
         )
+
+    # ── [사내변호사 엔진, 2026-12-03] 심층 검토(AI 사용)는 절차 지침 + 원문 근거 검증 엔진의 결과를 정본으로 쓴다 ──
+    # 룰·게이트 체인이 근거 있는 쟁점까지 강등·삭제하던 문제(docs/review_output/159)를 피한다. AI 를 쓰지 않는 검토·시험은
+    # 이 단계를 거치지 않는다. 엔진이 실패하면 위에서 만든 기존 결과를 그대로 쓴다.
+    if counsel_engine is True or (counsel_engine is None and ai_provider is not None):
+        from runtime.review import counsel_engine as _counsel
+
+        _new_crs = _counsel.try_apply(
+            clause_results=clause_results, meta=meta, contract_text=str(text or ""), entity=str(entity or ""),
+            review_focus=review_focus, answers=answers if isinstance(answers, dict) else None,
+            source_docx=source_docx_bytes,
+        )
+        if _new_crs is not clause_results:
+            clause_results = _new_crs
+            try:
+                from runtime.review.revision_set_check import check_revision_set as _crs_check
+
+                meta["revision_set_check"] = _crs_check(
+                    clause_results, clause_index=_clause_index, contract_text=str(text or ""),
+                )
+            except Exception as exc:  # noqa: BLE001
+                meta["revision_set_check"] = {"error": str(exc)}
 
     # [사업팀 전달본, 2026-10-30] 화면 기본 패널용 — 다운로드와 같은 함수·같은 최종 데이터로 만든다.
     try:
