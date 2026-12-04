@@ -73,12 +73,27 @@ def _paragraphs_of(index: Any, art: str) -> list[str]:
     return [str(p) for p in (getattr(a, "paragraphs", ()) or ())] if a is not None else []
 
 
-def _protective_loss(target: str, replacement: str) -> list[str]:
+#: 기한·이내는 의무를 지는 쪽에 따라 보호가 되기도 짐이 되기도 한다 — 우리가 지키는 기한은 우리 보호가 아니다.
+_TIME_WORDS = {"기한", "이내"}
+
+
+def _our_obligation(target: str, ours: list[str] | None) -> bool:
+    """문장의 의무 주체(첫 주어)가 우리인가 — "‘광고주’는 … 지급하며" 처럼 우리가 주어면 True."""
+    m = re.match(r"\s*[‘'\"“]?([^’'\"”\s]{1,15})[’'\"”]?\s*(?:은|는|이|가)\s", str(target or ""))
+    # 호칭에 법인명이 붙어 오기도 한다("광고주(㈜일룸)") — 괄호 앞 호칭으로 맞춘다
+    labels = {re.sub(r"\s*[(（].*$", "", str(o)).strip(" ‘’'\"“”") for o in ours or [] if o}
+    return bool(m and m.group(1) in labels)
+
+
+def _protective_loss(target: str, replacement: str, ours: list[str] | None = None) -> list[str]:
     """교체 전 문구에 있던 보호 낱말 중 교체 후 문구에 없는 것."""
     lost: list[str] = []
     rep = _norm(replacement)
+    ours_duty = _our_obligation(target, ours)
     for m in _RX_PROTECTIVE.finditer(str(target or "")):
         w = _norm(m.group(0))
+        if ours_duty and w in _TIME_WORDS:
+            continue   # 우리 의무의 기한이 빠지는 것은 우리 보호 축소가 아니다(2026-12-04 실측: 광고주 마크업 지급 기한)
         if w and w not in rep and w not in lost:
             lost.append(w)
     return lost
@@ -193,6 +208,7 @@ def check_revision_set(
     *,
     clause_index: Any,
     contract_text: str,
+    ours: list[str] | None = None,
 ) -> dict[str, Any]:
     """제자리에서 위치·번호를 정리하고, 검증 실패 항목은 자동 적용을 보류한다."""
     report: dict[str, Any] = {"relocated": [], "renumbered": [], "held": [], "reference_errors": [],
@@ -308,7 +324,7 @@ def check_revision_set(
         if _RX_INSTRUCTION.search(repl):
             _hold(cr, ri, "문안에 수정 지시문(\"다음과 같이 수정한다\" 등)이 섞여 있음 — 계약 문장만 남겨 담당자가 확정해야 함", report)
             continue
-        lost = _protective_loss(target, repl)
+        lost = _protective_loss(target, repl, ours)
         kept_ratio = _retention(target, repl)
         if lost and kept_ratio < 0.6:
             _hold(cr, ri, "교체하면 기존 보호 문구(" + "·".join(lost[:5]) + ")가 사라짐 — 보호 축소 여부를 담당자가 확인해야 함", report)
@@ -341,6 +357,11 @@ def check_revision_set(
             home = str(ri["new_paragraph"]).split("-")[0]
         elif not ri.get("new_article"):
             home = str(cr.get("article_number") or "")
+            if not home:
+                # 조 번호가 비어 있는 결과(사내변호사 엔진 등)는 위치 표기("제12조 제1항 뒤 신설 항")에서 조를 읽는다 —
+                # 없으면 기존 조 안의 "제1항" 까지 '참조 불명확' 으로 보류돼 전달본이 막혔다(2026-12-04 실측).
+                m_home = re.search(r"제\s*(\d+)\s*조", str(ri.get("edit_location") or cr.get("display_path") or ""))
+                home = m_home.group(1) if m_home and m_home.group(1) in articles else ""
         errors: list[str] = []
         for m in _RX_ART_PARA.finditer(repl):
             if _statute_ref(repl, m.start()):

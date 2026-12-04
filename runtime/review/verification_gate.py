@@ -111,9 +111,10 @@ def live_edits(clause_results: list[dict[str, Any]] | None) -> list[dict[str, An
         # docx_redline.build_redline_docx 의 적용 대상과 같은 기준 — 검증한 수정안 = 변경추적본·클린본에 들어가는 수정안
         if not isinstance(cr, dict) or cr.get("dedup_suppressed") or cr.get("keep_as_is") or not cr.get("has_rewrite_change"):
             continue
-        if not _s(cr.get("original_text")).strip() or _s(cr.get("risk_tier")).upper() not in ("HIGH", "MEDIUM"):
-            continue
         ri = cr.get("redline_instruction") if isinstance(cr.get("redline_instruction"), dict) else {}
+        _insert = (_s(ri.get("edit_type")) in ("insert_after", "new_clause") and not _s(ri.get("target_text")).strip())
+        if (not _s(cr.get("original_text")).strip() and not _insert) or _s(cr.get("risk_tier")).upper() not in ("HIGH", "MEDIUM"):
+            continue
         if ri.get("held"):
             continue
         if not (_s(ri.get("replacement_text")).strip() or _s(cr.get("suggested_rewrite")).strip() or ri.get("edit_mode") == "delete"):

@@ -845,6 +845,11 @@ def build_business_brief(
         rep = rep or next((applied_by_id[s] for s in owner.sources if s in applied_by_id), None)
         # Word 수락본 대조에서 재생성 후에도 없던 수정안 — 제안 문구는 보이되 '파일 미반영' 으로 적는다(2026-11-12)
         src_crs = [by_id[x] for x in [src_id, *owner.sources] if x and x in by_id]
+        if src_crs and all(str(c.get("risk_tier") or "").upper() not in ("HIGH", "MEDIUM")
+                           and not c.get("is_cross_border_check") for c in src_crs):
+            # LOW(정리 사항) 문구는 설계상 변경추적본에 넣지 않는다(docx_redline 적용 대상 = HIGH/MEDIUM) — 반영 대상이
+            # 아니므로 '파일 미반영' 으로 전달본을 막지 않는다(2026-12-04 실측: 서명란 각자대표·자동 연장 문구로 다운로드 실패).
+            continue
         nr = next((c for c in src_crs if c.get("apply_status") == "제안만 있음·파일 미반영"), None)
         if nr is not None or (rep is None and apply_report is not None and e.new_text):
             e.applied = "제안만 있음·파일 미반영"

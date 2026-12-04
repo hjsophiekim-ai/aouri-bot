@@ -10130,8 +10130,13 @@ def build_clause_level_result(
                 meta["final_findings"] = _bff_rli2(
                     clause_results, contract_type_code=str(_canonical_profile.contract_type or ""), include_low=False,
                 )
+        _pm = meta.get("party_map") if isinstance(meta.get("party_map"), dict) else {}
+        _ours_rs = [*(_rli_meta.get("ours") or []), str(getattr(party, "our_label", "") or ""),
+                    *[str(p.get("label") or "") for p in _pm.get("parties") or [] if isinstance(p, dict) and p.get("is_our_company")],
+                    str(((meta.get("party_role") or {}) if isinstance(meta.get("party_role"), dict) else {}).get("our_label") or "")]
         meta["revision_set_check"] = _check_revision_set(
             clause_results, clause_index=_clause_index, contract_text=str(text or ""),
+            ours=[o for o in dict.fromkeys(_ours_rs) if o],
         )
     except Exception as exc:  # noqa: BLE001 - 검증 실패가 검토 결과 전체를 막지 않게
         logger.warning("revision set check failed: %s", exc)
@@ -10161,8 +10166,13 @@ def build_clause_level_result(
             try:
                 from runtime.review.revision_set_check import check_revision_set as _crs_check
 
+                _pr_c = meta.get("party_role") if isinstance(meta.get("party_role"), dict) else {}
+                _pm_c = meta.get("party_map") if isinstance(meta.get("party_map"), dict) else {}
+                _ours_c = [str(_pr_c.get("our_label") or ""),
+                           *[str(p.get("label") or "") for p in _pm_c.get("parties") or [] if isinstance(p, dict) and p.get("is_our_company")]]
                 meta["revision_set_check"] = _crs_check(
                     clause_results, clause_index=_clause_index, contract_text=str(text or ""),
+                    ours=[o for o in dict.fromkeys(_ours_c) if o],
                 )
             except Exception as exc:  # noqa: BLE001
                 meta["revision_set_check"] = {"error": str(exc)}

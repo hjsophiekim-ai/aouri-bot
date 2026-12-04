@@ -260,3 +260,24 @@ def test_model_and_effort_env_override(monkeypatch):
     assert "claude-sonnet-5-5" in cfg["price_per_mtok"]
     monkeypatch.setenv("COUNSEL_EFFORT", "turbo")      # 모르는 값은 무시한다
     assert P.load_config("anthropic")["effort"] != "turbo"
+
+
+def test_entity_criteria_selects_company_section(monkeypatch):
+    """법무팀 법인별 기준문서 — 의뢰 법인의 절만 검토 요청에 붙인다(2026-12-04)."""
+    from runtime.prototype import entity_criteria as EC
+    from runtime.prototype import review as P
+
+    assert EC.section_for("시디즈") == 5 and EC.section_for("Sidiz America") == 9
+    assert EC.section_for("일룸(데스커)") == 6 and EC.section_for("Fursys Vietnam") == 8
+    assert EC.section_for("퍼시스홀딩스") is None and EC.section_for("all") is None
+    t = EC.criteria_text("시디즈")
+    assert "공통 적용 원칙" in t and "금형" in t and "일룸 법률검토" not in t
+    assert "해외 자회사 공통" in EC.criteria_text("Fursys Vietnam")
+    assert "현주" not in (EC.SOURCE.read_text(encoding="utf-8"))   # 작성자 인명은 옮기지 않았다
+
+    monkeypatch.delenv("COUNSEL_ENTITY_CRITERIA", raising=False)
+    on = P.user_text(contract_text="본문", entity="바로스", review_focus="", answers={})
+    assert "[회사 검토 기준" in on and "3PL" in on
+    monkeypatch.setenv("COUNSEL_ENTITY_CRITERIA", "off")
+    off = P.user_text(contract_text="본문", entity="바로스", review_focus="", answers={})
+    assert "[회사 검토 기준" not in off

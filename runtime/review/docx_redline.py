@@ -360,6 +360,13 @@ def _parent_of(body: ET.Element, el: ET.Element) -> ET.Element:
     return body
 
 
+def _is_insert(cr: dict[str, Any]) -> bool:
+    """원문 인용 없이 위치만으로 넣는 신설 수정안(항·조 추가)."""
+    ri = cr.get("redline_instruction") if isinstance(cr.get("redline_instruction"), dict) else {}
+    return (str(ri.get("edit_type") or "") in ("insert_after", "new_clause") and not str(ri.get("target_text") or "").strip()
+            and bool(str(ri.get("final_clause_text") or ri.get("replacement_text") or "").strip()))
+
+
 def _insert_after_el(body: ET.Element, after: ET.Element, new_els: list[ET.Element]) -> None:
     parent = _parent_of(body, after)
     at = list(parent).index(after) + 1
@@ -884,7 +891,9 @@ def build_redline_docx(
         cr for cr in clause_results
         if isinstance(cr, dict)
         and (bool(cr.get("has_rewrite_change")) or bool(cr.get("has_addition")))
-        and str(cr.get("original_text") or "").strip()
+        # 신설(항·조 추가)은 원문 인용이 없다(계약에 없는 조항이 문제) — 위치(edit_location)만으로 넣는다(2026-12-04 실측:
+        # 사내변호사 엔진의 '조항 없음' 신설 문구가 전부 변경추적본에서 빠져 전달본이 막혔다).
+        and (str(cr.get("original_text") or "").strip() or _is_insert(cr))
         and not bool(cr.get("dedup_suppressed"))
         and not bool(cr.get("keep_as_is"))
         # 보고서·화면이 수정안으로 보여 주는 것(HIGH/MEDIUM)만 반영한다. LOW(참고·기본 숨김) 문안까지 넣으면 보고서에 없는
@@ -1011,7 +1020,7 @@ def build_redline_docx(
         neg = str(cr.get("negotiation_strategy") or "").strip()
         related = str(cr.get("related_laws") or "").strip()
 
-        if not original_text:
+        if not original_text and not _is_insert(cr):
             continue
         # 수정 지시가 있으면 그것을 따른다 — 위치·방식·보류 판단은 검토 파이프라인이 수정안 전부를 함께 놓고
         # 한 것이다. 종전에는 suggested_rewrite 로 근거 원문 단락을 교체해, "항 신설" 로 정한 문안이 근거 호(예:

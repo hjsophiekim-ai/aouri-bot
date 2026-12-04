@@ -29,6 +29,12 @@ def _s(v: Any) -> str:
     return "" if v is None else str(v)
 
 
+def _article_of(path: str) -> str | None:
+    """'제12조 제1항' → '12'. 조가 없으면(서명란·별첨 등) None."""
+    m = re.search(r"제\s*(\d+)\s*조", path or "")
+    return m.group(1) if m else None
+
+
 def load_config(provider: str | None = None) -> dict[str, Any]:
     cfg = json.loads((HERE / "config.json").read_text(encoding="utf-8"))
     # 제공자: 기본 Claude. PROTOTYPE_PROVIDER=openai 는 연결 확인·비교 전용(평가자는 항상 Claude)
@@ -147,9 +153,26 @@ def _img_size(data: bytes) -> tuple[int, int]:
     return 0, 0
 
 
+def entity_criteria_enabled() -> bool:
+    """법인별 검토 기준(법무팀 기준문서)을 검토 요청에 붙이는가. COUNSEL_ENTITY_CRITERIA=off 로 끈다(비교 실험용)."""
+    return (os.environ.get("COUNSEL_ENTITY_CRITERIA") or "on").strip().lower() not in ("0", "off", "false", "no")
+
+
+def _criteria_block(entity: str) -> str:
+    if not entity_criteria_enabled():
+        return ""
+    from runtime.prototype.entity_criteria import criteria_text
+
+    body = criteria_text(entity)
+    return f"[회사 검토 기준 — 우리 법무팀 내부 기준문서(절차 지침 0-7 에 따라 적용)]\n{body}" if body else ""
+
+
 def user_text(*, contract_text: str, entity: str, review_focus: str, answers: dict[str, Any]) -> str:
-    parts = [f"[의뢰 회사(우리)] {entity or '(미지정 — 계약서에서 우리 쪽을 판단하고 근거를 our_party 에 적을 것)'}",
-             f"[사용자 검토 요청]\n{review_focus or '(별도 요청 없음 — 계약 전반 검토)'}"]
+    parts = [f"[의뢰 회사(우리)] {entity or '(미지정 — 계약서에서 우리 쪽을 판단하고 근거를 our_party 에 적을 것)'}"]
+    crit = _criteria_block(entity)
+    if crit:
+        parts.append(crit)
+    parts.append(f"[사용자 검토 요청]\n{review_focus or '(별도 요청 없음 — 계약 전반 검토)'}")
     if answers:
         parts.append("[사용자 답변(사용자 진술 — 계약서와 다르면 사실로 쓰지 말 것)]\n"
                      + "\n".join(f"- {k}: {v}" for k, v in sorted(answers.items())))
@@ -164,6 +187,7 @@ def cache_key(cfg: dict[str, Any], *, contract_text: str, images: list[tuple[str
                  ("" if cfg.get("provider", "anthropic") == "anthropic" else cfg["provider"]), cfg["model"],
                  cfg.get("effort", ""), hashlib.sha256(contract_text.encode()).hexdigest(), entity, review_focus,
                  json.dumps(answers or {}, ensure_ascii=False, sort_keys=True),
+                 *([hashlib.sha256(_criteria_block(entity).encode()).hexdigest()] if _criteria_block(entity) else []),
                  *[hashlib.sha256(d).hexdigest() for _, d in images]):
         h.update(part.encode("utf-8"))
         h.update(b"\x00")
@@ -409,6 +433,8 @@ def to_review(out: dict[str, Any], *, contract_text: str) -> ProtoResult:
                   for c in it.get("outside_actions") or [] if _s(c.get("what")).strip()]
         crs.append({
             "clause_id": iid, "finding_id": iid, "display_path": _s(it.get("clause_path")),
+            # 조 번호 — 반영 후 참조 검사가 조 없이 쓴 "제1항" 을 이 조의 항으로 읽는다(없으면 모든 "제N항" 이 참조 불명확으로 보류됐다)
+            "article_number": _article_of(_s(it.get("clause_path")) or _s(rw.get("location"))),
             "clause_title": _s(it.get("clause_title")), "issue_title": _s(it.get("title")),
             "risk_tier": it.get("risk"), "severity": it.get("risk"), "review_category": _CAT.get(_s(it.get("action_type")), "권장수정"),
             "is_requested_clause_review": True,   # 제목·현재·위험·조치 문장을 잘라 쓰지 않고 그대로 싣는다
