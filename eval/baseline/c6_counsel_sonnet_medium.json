@@ -1,0 +1,95 @@
+{
+  "n": 22,
+  "n_scored": 22,
+  "legal_items": {
+    "total": 0,
+    "caught": 0,
+    "partial": 0
+  },
+  "overall": 83.3,
+  "dev": {
+    "n": 16,
+    "score": 84.9
+  },
+  "holdout": {
+    "n": 6,
+    "score": 79.0,
+    "gate_violations": 8
+  },
+  "by_basis": {
+    "test": {
+      "n": 22,
+      "score": 83.3
+    }
+  },
+  "by_type": {
+    "NDA": {
+      "n": 3,
+      "score": 79.4
+    },
+    "공급·구매": {
+      "n": 5,
+      "score": 83.8
+    },
+    "광고·콘텐츠": {
+      "n": 5,
+      "score": 94.0
+    },
+    "다자·협력": {
+      "n": 1,
+      "score": 100.0
+    },
+    "대리점·유통": {
+      "n": 3,
+      "score": 62.5
+    },
+    "용역·연구": {
+      "n": 4,
+      "score": 80.1
+    },
+    "임대차": {
+      "n": 1,
+      "score": 96.7
+    }
+  },
+  "gate_violations": {
+    "total": 11,
+    "by_category": {
+      "조항 참조 오류": 11
+    },
+    "cases_blocked": 5
+  },
+  "must_find": {
+    "total": 120,
+    "found": 85,
+    "internal_only": 22
+  },
+  "extra_issues": {
+    "valid": 0,
+    "unfounded": 0,
+    "unjudged": 186
+  },
+  "errors": 0,
+  "seconds": 4.5,
+  "usd": 0.0,
+  "llm_seconds_max": 503.0,
+  "dev_cases": {
+    "consignment_dealer": 65.0,
+    "case_b_supporters": 97.0,
+    "case_a_intl_fabric": 71.3,
+    "employee_nda_kr": 100.0,
+    "dealer_rental": 68.8,
+    "fiti_testing": 76.6,
+    "hangul_day_3party": 100.0,
+    "lg_purchase_install": 100.0,
+    "kotra_consulting": 69.2,
+    "ppl_sponsorship": 81.2,
+    "nda_ai_sleep": 88.2,
+    "real_estate_lease": 96.7,
+    "skai_cove_content": 100.0,
+    "snu_research": 96.2,
+    "webzen_equipment": 56.2,
+    "wired_online_supply": 91.7
+  },
+  "ai": "counsel"
+}

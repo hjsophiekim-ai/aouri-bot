@@ -317,8 +317,14 @@ def _review_engine_fingerprint() -> str:
 
 
 def run_review_with_session(
-    service: RuleQueryService, session_id: str, *, force: bool = False,
+    service: RuleQueryService, session_id: str, *, force: bool = False, stage: str = "full",
 ) -> dict[str, Any]:
+    """stage='first': 사내변호사 엔진의 1차 검토만 돌려 화면에 먼저 보여 줄 결과(정본은 stage='full').
+    1차 결과는 review_result_first 에만 두고 정본(review_result)·다운로드에는 쓰지 않는다."""
+    from runtime.review import counsel_engine as _counsel_mod
+
+    first_only = stage == "first" and _counsel_mod.should_run()[0]
+    _rk, _sk = ("review_result_first", "review_result_first_sig") if first_only else ("review_result", "review_result_sig")
     doc = load_session(session_id)
     text = doc.get("text", "") or ""
     entity = doc.get("entity", "all")
@@ -335,7 +341,7 @@ def run_review_with_session(
                 "text_sha256": sha256(str(text).encode("utf-8", errors="replace")).hexdigest(),
                 "answers": answers if isinstance(answers, dict) else {},
                 "review_focus": review_focus if isinstance(review_focus, str) else None,
-                "mode": "deep",
+                "mode": "deep-first" if first_only else "deep",
                 "engine": _review_engine_fingerprint(),
                 "rules": _rules_sha256(),
             },
@@ -347,10 +353,10 @@ def run_review_with_session(
     # rebuild=true)다 — 이때 캐시를 반환하면 "다시 눌러도 같은 실패"가 된다.
     if (
         not force
-        and isinstance(doc.get("review_result"), dict)
-        and doc.get("review_result_sig") == base_sig
+        and isinstance(doc.get(_rk), dict)
+        and doc.get(_sk) == base_sig
     ):
-        return doc["review_result"]
+        return doc[_rk]
     law_cfg = load_law_api_config()
     law_cache = JsonFileCache(path=DATA_DIR / "law_cache.json")
     law_service = LawSearchService(cfg=law_cfg, cache=law_cache) if law_cfg.enabled and law_cfg.api_key else None
@@ -358,8 +364,6 @@ def run_review_with_session(
     ai_provider = create_ai_provider(cfg) if is_ai_enabled(cfg) else None
     # [사내변호사 엔진, 2026-12-03] 데모·업로드 세션 검토도 사내변호사 엔진이 정본이다. 이 엔진을 쓸 때는 기존 엔진의 조항별
     # AI 호출을 끄고(같은 계약을 두 번 읽히지 않는다), 업로드한 docx 원본을 넘겨 별첨 이미지(표)까지 읽게 한다.
-    from runtime.review import counsel_engine as _counsel_mod
-
     _use_counsel = _counsel_mod.should_run()[0]
     _src_docx = None
     if _use_counsel and doc.get("original_docx_b64"):
@@ -370,7 +374,8 @@ def run_review_with_session(
         except Exception:  # noqa: BLE001
             _src_docx = None
     _legacy_ai = None if _use_counsel else ai_provider
-    bundle = build_clause_level_result(
+    with _counsel_mod.stage("first" if first_only else "full"):
+      bundle = build_clause_level_result(
         service=service,
         entity=str(entity),
         contract_type=str(contract_type),
@@ -395,7 +400,7 @@ def run_review_with_session(
         max_clause_law_items=2,
         source_docx_bytes=_src_docx,
         counsel_engine=_use_counsel,
-    )
+      )
     result = dict(bundle.review)
     result["clause_results"] = bundle.clause_results
     result["clause_meta"] = bundle.meta
@@ -438,8 +443,10 @@ def run_review_with_session(
         result["ai"]["counsel_engine"] = _ce
         if _ce.get("used"):
             result["ai"].update({"enabled": True, "used": True, "provider": _ce.get("provider"), "model": _ce.get("model")})
-    doc["review_result"] = result
-    doc["review_result_sig"] = base_sig
+    if first_only:
+        result["review_stage"] = "first"
+    doc[_rk] = result
+    doc[_sk] = base_sig
     doc["updated_at"] = _utc_now_iso()
     save_session(doc)
     return result

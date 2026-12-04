@@ -95,7 +95,7 @@ def main() -> int:
               f"(1회 상한 ${cfg['cost_cap_usd_per_eval_run']}, 계약당 상한 ${cfg['cost_cap_usd_per_contract']})")
         return 0
     cap = None
-    if a.ai.startswith("prototype") or a.judge:
+    if a.ai.startswith("prototype") or a.ai == "counsel" or a.judge:
         from runtime.prototype import review as P
 
         cap = float(P.load_config()["cost_cap_usd_per_eval_run"])
@@ -111,7 +111,7 @@ def main() -> int:
     guard = {"over": 0, "errors": 0, "reason": ""}
 
     def est_usd(c) -> float:
-        if not a.ai.startswith("prototype") and not a.judge:
+        if not (a.ai.startswith("prototype") or a.ai == "counsel") and not a.judge:
             return 0.0
         from runtime.evaluation.cases import read_source
         from runtime.prototype import review as P
@@ -119,7 +119,9 @@ def main() -> int:
         cfg = P.load_config()
         pr = cfg["price_per_mtok"].get("claude-opus-5-5")
         t = read_source(c.source)
-        e = P.estimate_cost(cfg, contract_text=t, review_focus=c.review_focus, n_images=0)["usd"] if a.ai.startswith("prototype") else 0.0
+        e = P.estimate_cost(cfg, contract_text=t, review_focus=c.review_focus, n_images=0)["usd"] if (a.ai.startswith("prototype") or a.ai == "counsel") else 0.0
+        if a.ai == "counsel":
+            e *= 2.5  # 1차 + 누락 보완 + 시니어 재검토(여러 번 호출)
         if a.judge:
             items = (c.expect or {}).get("legal_items") or []
             itxt = sum(len(json.dumps(i, ensure_ascii=False)) for i in items)

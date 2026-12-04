@@ -201,3 +201,24 @@ class BlockingTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_reference_check_skips_absent_article_notes_and_law_carryover():
+    """2026-12-04 실측: 정상 지적이 '조항 참조 오류'로 잡혀 사업팀 전달이 보류됐다."""
+    from runtime.review.output_quality_gate import _refs
+
+    # 조가 빠졌다는 지적은 없는 조를 가리킨 오류가 아니다
+    assert _refs("계약 전반(제10조~제15조 누락)") == []
+    assert _refs("제12조가 없어 해지 절차가 비어 있습니다") == []
+    # 같은 문장의 법령 조문은 계약 조항 참조가 아니다
+    assert _refs("대리점법 제9조 불이익 제공으로 볼 수 있고, 신고 뒤 행사하면 제12조 보복조치가 됩니다") == []
+    # 그러나 계약 조항을 가리키면 여전히 검사한다
+    assert [k for k, _ in _refs("대리점법 제9조 위반 소지가 있어 본 계약 제12조를 고칩니다")] == ["12"]
+    assert [k for k, _ in _refs("제12조 제2항을 수정합니다.")] == ["12"]
+    assert [k for k, _ in _refs("대리점법 제9조 위반입니다. 제12조를 고칩니다.")] == ["12"]
+    # 빠진 조를 늘어놓은 목록
+    assert _refs("누락 조항(제2조~제4조, 제6조~제9조, 제11조, 제13조~제14조)") == []
+    # 목록이 닫힌 뒤의 참조는 검사한다
+    assert [k for k, _ in _refs("누락 조항(제2조) 외에 제13조를 고칩니다")] == ["13"]
+    # 국제협약 약칭 뒤 조문("CISG 제36조")도 법령 인용이다
+    assert _refs("위험 이전 시 존재한 부적합만 매도인 책임이다(CISG 제36조).") == []

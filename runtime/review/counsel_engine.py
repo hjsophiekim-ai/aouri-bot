@@ -28,6 +28,8 @@ AI 를 쓰지 않는 빠른 검토·회귀 시험·평가(ai=off)는 이 모듈�
 from __future__ import annotations
 
 import logging
+import contextlib
+import contextvars
 import os
 import re
 from typing import Any
@@ -120,6 +122,25 @@ def second_pass_enabled() -> bool:
     return (os.environ.get("COUNSEL_SECOND_PASS") or "on").strip().lower() not in ("0", "off", "false", "no")
 
 
+# 검토 단계: "full"(1차 + 누락 보완 + 시니어 재검토) / "first"(1차만 — 화면에 먼저 보여 주는 결과).
+# 데모 화면은 first 로 결과를 먼저 띄우고 full 을 이어서 부른다. full 의 1차 호출은 first 가 남긴
+# 응답 저장본(같은 입력 → 같은 키)을 다시 쓰므로 두 번 돈을 내지 않는다.
+_STAGE: contextvars.ContextVar[str] = contextvars.ContextVar("counsel_stage", default="full")
+
+
+@contextlib.contextmanager
+def stage(name: str):
+    tok = _STAGE.set("first" if name == "first" else "full")
+    try:
+        yield
+    finally:
+        _STAGE.reset(tok)
+
+
+def current_stage() -> str:
+    return _STAGE.get()
+
+
 def _challenge_focus(review_focus: str, out: dict[str, Any]) -> str:
     """시니어 재검토 지시 — 첫 검토가 '유지'로 넘긴 조를 반대 입장에서 다시 본다(같은 절차·같은 출력 형식)."""
     kept = [str(r.get("clause_path") or "") for r in out.get("clause_sweep") or [] if str(r.get("verdict")) == "유지"]
@@ -174,8 +195,9 @@ def review(*, contract_text: str, entity: str, review_focus: str, answers: dict[
 
     arts = article_keys(contract_text)
     missing = [k for k in arts if k not in swept_keys(out.get("clause_sweep"))]
+    first_only = current_stage() == "first"
     followup = None
-    if missing:
+    if missing and not first_only:
         try:
             rec2 = call(review_focus=_sweep_followup_focus(review_focus, missing), **kw)
             out = _merge(out, rec2["output"])
@@ -185,7 +207,7 @@ def review(*, contract_text: str, entity: str, review_focus: str, answers: dict[
         except Exception as exc:  # noqa: BLE001 - 보완 판정 실패는 첫 결과를 버리지 않는다
             followup = {"asked": [_label(k) for k in missing], "error": str(exc)[:300]}
     challenge = None
-    if second_pass_enabled():
+    if second_pass_enabled() and not first_only:
         try:
             n0 = len(out.get("issues") or [])
             rec3 = call(review_focus=_challenge_focus(review_focus, out), **kw)
@@ -198,7 +220,8 @@ def review(*, contract_text: str, entity: str, review_focus: str, answers: dict[
     still = [k for k in arts if k not in swept_keys(out.get("clause_sweep"))]
     pr = P.to_review(out, contract_text=contract_text)
     coverage = {"articles": len(arts), "judged": len(arts) - len(still),
-                "unjudged": [_label(k) for k in still], "followup": followup, "senior_challenge": challenge}
+                "unjudged": [_label(k) for k in still], "followup": followup, "senior_challenge": challenge,
+                "stage": "first" if first_only else "full"}
     pr.meta["prototype"]["sweep_coverage"] = coverage
     return {"result": pr, "output": out, "coverage": coverage, "usd": round(usd, 4), "seconds": round(secs, 1),
             "provider": rec.get("provider") or provider, "model": rec.get("model"), "cached": bool(rec.get("cached"))}

@@ -467,6 +467,22 @@ def create_handler(service: RuleQueryService):
                 _json_response(self, HTTPStatus.OK, {"status": "ok"})
                 return
 
+            if path == "/api/review/engine":
+                # 데모 화면이 심층 검토 예상 시간을 맞추려고 묻는다(사내변호사 엔진은 수 분~15분).
+                from runtime.review import counsel_engine as _ce
+
+                _on, _why = _ce.should_run()
+                _info = {"engine": "counsel" if _on else "legacy",
+                         "provider": _ce.pick_provider() if _on else None,
+                         "second_pass": _ce.second_pass_enabled() if _on else False}
+                if _on:
+                    from runtime.prototype import review as _P
+
+                    _pc = _P.load_config(_info["provider"])
+                    _info.update({"model": _pc.get("model"), "effort": _pc.get("effort")})
+                _json_response(self, HTTPStatus.OK, _info)
+                return
+
             if path.startswith("/static/"):
                 key = path[len("/static/") :]
                 p = static_map.get(key)
@@ -3941,10 +3957,15 @@ def create_handler(service: RuleQueryService):
                 return
 
             if action == "review":
+                _stage = (parse_qs(urlparse(self.path).query).get("stage") or ["full"])[0]
                 try:
-                    result = run_review_with_session(service, session_id)
+                    result = run_review_with_session(service, session_id, stage=_stage)
                 except Exception as exc:
                     _json_response(self, HTTPStatus.NOT_FOUND, {"error": str(exc)})
+                    return
+                if result.get("review_stage") == "first":
+                    # 1차 결과는 화면 미리보기용 — 검토 이력·EP 연동에는 정본(full)만 남긴다
+                    _json_response(self, HTTPStatus.OK, {"request_id": None, "review": result})
                     return
                 request_id = None
                 try:

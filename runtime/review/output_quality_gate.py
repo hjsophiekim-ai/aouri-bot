@@ -232,7 +232,7 @@ def check_blanks(brief: Any) -> list[Violation]:
 _RX_ART_HEAD = re.compile(r"(?m)^[ \t　]*[【\[]?\s*제\s*(\d+)\s*조(?:\s*의\s*(\d+))?")
 _RX_ART_HEAD_ALT = re.compile(r"(?m)^[ \t　]*[【\[]?\s*제\s*(\d+)\s*의\s*(\d+)\s*조")
 _RX_ART_REF = re.compile(r"제\s*(\d+)\s*조(?:\s*의\s*(\d+))?|제\s*(\d+)\s*의\s*(\d+)\s*조")
-_RX_LAW_BEFORE = re.compile(r"(?:법|법률|령|규칙|규정|지침|고시|기준|협약|조약|부칙|동법|같은\s*법|시행령|시행규칙)\s*$")
+_RX_LAW_BEFORE = re.compile(r"(?:법|법률|령|규칙|규정|지침|고시|기준|협약|조약|부칙|동법|같은\s*법|시행령|시행규칙|(?<![A-Za-z])[A-Z]{2,6})\s*$")
 _RX_EN_HEAD = re.compile(r"(?mi)^[ \t]*(?:article|section)\s+(\d+)\b")
 _RX_EN_REF = re.compile(r"\b(?:Article|Section)\s+(\d+)\b")
 
@@ -257,12 +257,28 @@ def contract_articles(contract_text: str, clauses: list[Any] | None = None) -> s
     return arts
 
 
+# 조가 '없다'고 지적하는 문맥("제10조~제15조 누락", "제12조가 없어") — 없는 조를 가리킨 오류가 아니다(2026-12-04 실측)
+_RX_ABSENT_AFTER = re.compile(r"^[^.。\n]{0,25}?(?:누락|없(?:음|다|어|고|는|습니다)|빠(?:져|진|짐)|결번|생략|비어)")
+# 같은 문장 앞쪽에 법령 조문 인용이 있으면 이어지는 '제N조'도 그 법령의 조문이다("대리점법 제9조 … 제12조 보복조치")
+_RX_ABSENT_LIST = re.compile(r"(?:누락|빠진|없는|결번)\s*(?:된\s*)?(?:조항|조문|조)?\s*[(（:：][^)）.。\n]{0,80}$")
+_RX_LAW_CITE = re.compile(r"(?:법|법률|령|규칙|시행령|시행규칙|고시)\s*제\s*\d+\s*조")
+_RX_CONTRACT_REF = re.compile(r"(?:본|이|당해|위|해당)\s*계약(?:서)?\s*$")
+
+
 def _refs(text: str) -> list[tuple[str, str]]:
     out: list[tuple[str, str]] = []
     t = _s(text)
     for m in _RX_ART_REF.finditer(t):
         if _RX_LAW_BEFORE.search(t[max(0, m.start() - 20):m.start()]):
             continue   # 법령 조문 인용("개인정보 보호법 제26조")
+        if _RX_ABSENT_AFTER.search(t[m.end():m.end() + 40]):
+            continue   # 그 조가 계약에 없다는 지적
+        sent_start = max(t.rfind(".", 0, m.start()), t.rfind("。", 0, m.start()), t.rfind("\n", 0, m.start())) + 1
+        if _RX_ABSENT_LIST.search(t[sent_start:m.start()]):
+            continue   # "누락 조항(제2조~제4조, 제11조)" 처럼 빠진 조를 늘어놓은 목록
+        if (_RX_LAW_CITE.search(t[sent_start:m.start()])
+                and not _RX_CONTRACT_REF.search(t[max(0, m.start() - 12):m.start()])):
+            continue   # 같은 문장에서 이어지는 법령 조문
         n, k = (m.group(1), m.group(2)) if m.group(1) else (m.group(3), m.group(4))
         out.append((_art(n, k), m.group(0)))
     return out

@@ -38,6 +38,11 @@ def load_config(provider: str | None = None) -> dict[str, Any]:
         cfg["model"] = os.environ["AI_MODEL_REASONING"]
     elif cfg["provider"] == "openai":
         cfg["model"] = (os.environ.get("OPENAI_MODEL") or "").strip() or cfg.get("openai_model", "gpt-4.1")
+    elif (os.environ.get("COUNSEL_MODEL") or "").strip():
+        # 운영 속도·비용 조정용(예: claude-sonnet-5-5). 평가와 운영을 다른 모델로 돌릴 때도 쓴다.
+        cfg["model"] = os.environ["COUNSEL_MODEL"].strip()
+    if (os.environ.get("COUNSEL_EFFORT") or "").strip().lower() in ("low", "medium", "high", "xhigh", "max"):
+        cfg["effort"] = os.environ["COUNSEL_EFFORT"].strip().lower()
     return cfg
 
 

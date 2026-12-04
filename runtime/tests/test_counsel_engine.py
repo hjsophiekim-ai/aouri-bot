@@ -227,3 +227,36 @@ def test_network_drop_is_retryable_but_auth_error_is_not():
     except RuntimeError as exc:
         assert _is_network_drop(exc) is True
     assert _is_network_drop(ValueError("invalid x-api-key")) is False
+
+
+def test_first_stage_runs_only_first_review(monkeypatch):
+    """데모 화면은 1차 결과를 먼저 보여 준다 — first 단계는 누락 보완·시니어 재검토를 부르지 않는다."""
+    monkeypatch.delenv("COUNSEL_SECOND_PASS", raising=False)
+    calls = []
+
+    def fake(**kw):
+        calls.append(kw["review_focus"])
+        return {"output": _out([_issue("I1", "갑은 을에게 용역대금 일천만 원을 지급한다", clause_path="제2조")],
+                               [{"clause_path": "제2조", "verdict": "수정", "note": ""}]), "usd": 0.1, "seconds": 1}
+
+    with CE.stage("first"):
+        run = CE.review(contract_text=CONTRACT, entity="가나", review_focus="", answers={}, call=fake)
+    assert len(calls) == 1
+    assert run["coverage"]["stage"] == "first" and run["coverage"]["followup"] is None
+    assert CE.current_stage() == "full"          # 블록을 나오면 정본 단계로 돌아간다
+    calls.clear()
+    run = CE.review(contract_text=CONTRACT, entity="가나", review_focus="", answers={}, call=fake)
+    assert len(calls) == 3 and run["coverage"]["stage"] == "full"   # 1차 + 누락 보완 + 시니어 재검토
+
+
+def test_model_and_effort_env_override(monkeypatch):
+    from runtime.prototype import review as P
+
+    monkeypatch.delenv("AI_MODEL_REASONING", raising=False)
+    monkeypatch.setenv("COUNSEL_MODEL", "claude-sonnet-5-5")
+    monkeypatch.setenv("COUNSEL_EFFORT", "medium")
+    cfg = P.load_config("anthropic")
+    assert cfg["model"] == "claude-sonnet-5-5" and cfg["effort"] == "medium"
+    assert "claude-sonnet-5-5" in cfg["price_per_mtok"]
+    monkeypatch.setenv("COUNSEL_EFFORT", "turbo")      # 모르는 값은 무시한다
+    assert P.load_config("anthropic")["effort"] != "turbo"

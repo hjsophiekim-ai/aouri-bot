@@ -652,6 +652,7 @@ INTERNAL_DEMO_CHAT_HTML = """<!doctype html>
       analyzeState.active = true;
       analyzeState.fastDone = false;
       analyzeState.deepDone = false;
+      analyzeState.previewReady = false;
       analyzeState.lastError = null;
       analyzeState.retryFn = null;
       clearAnalyzeError();
@@ -678,7 +679,7 @@ INTERNAL_DEMO_CHAT_HTML = """<!doctype html>
         if (!analyzeState.active) return;
         updateAnalyzeHeader();
         const elapsed = (Date.now() - analyzeState.startedAt) / 1000.0;
-        if (!analyzeState.deepDone && elapsed >= 90) {
+        if (!analyzeState.deepDone && elapsed >= (analyzeState.counselEngine ? 1200 : 90)) {
           for (const prefix of ['anStep', 'rAnStep']) {
             const row = document.getElementById(`${prefix}_${analyzeState.stageIndex}`);
             if (row) row.className = 'stepItem delayed';
@@ -1100,15 +1101,59 @@ INTERNAL_DEMO_CHAT_HTML = """<!doctype html>
           clearAnalyzeError();
 
           setAnalyzeStage(2, '법령/판례 확인 중', '진행 중');
+          // 사내변호사 엔진(전 조항 판정 + 시니어 재검토)은 계약 한 건에 5~15분 걸린다.
+          // 기존 엔진 기준(최대 3분)으로 두면 90초 뒤 '지연·재시도' 안내가 떠서 멈춘 것처럼 보인다.
+          try {
+            const er = await fetch('/api/review/engine', { signal });
+            const eng = await er.json();
+            analyzeState.counselEngine = !!(eng && eng.engine === 'counsel');
+          } catch (_) { analyzeState.counselEngine = false; }
+          if (analyzeState.counselEngine) {
+            const el0 = (Date.now() - analyzeState.startedAt) / 1000.0;
+            analyzeState.expectedTotalSec = Math.max(analyzeState.expectedTotalSec, Math.ceil(el0 + 600));
+            if (analyzeState.t15) clearTimeout(analyzeState.t15);
+            if (analyzeState.t30) clearTimeout(analyzeState.t30);
+            if (analyzeState.t90) clearTimeout(analyzeState.t90);
+            addMsg('bot', 'AI 사내변호사 검토를 시작했어요. 전 조항을 판정하고 시니어 관점으로 한 번 더 보느라 보통 5~15분 걸립니다. 창을 닫지 말고 기다려 주세요 — 화면 위 경과 시간이 계속 올라가면 정상 진행 중입니다.');
+            analyzeState.t90 = setTimeout(() => {
+              if (analyzeState.active && !analyzeState.deepDone) {
+                addMsg('bot', '아직 검토 중이에요. 긴 계약은 15분 넘게 걸리기도 합니다.');
+              }
+            }, 15 * 60 * 1000);
+          }
           const tAi = setTimeout(() => {
             if (analyzeState.active && !analyzeState.deepDone) setAnalyzeStage(3, 'AI 정밀 검토 중', '진행 중');
           }, 7000);
           const tSum = setTimeout(() => {
-            if (analyzeState.active && !analyzeState.deepDone) setAnalyzeStage(4, '수정 제안 정리 중', '진행 중');
+            if (analyzeState.active && !analyzeState.deepDone && !analyzeState.counselEngine) setAnalyzeStage(4, '수정 제안 정리 중', '진행 중');
           }, 14000);
 
           try {
             let deepResult = null;
+            if (ctx.session_id && analyzeState.counselEngine) {
+              // 1차 검토 결과를 먼저 보여 준다(시니어 재검토는 이어서 돌고, 끝나면 결과를 바꿔 끼운다).
+              // 정본(full) 호출의 1차 검토는 이 호출이 남긴 응답 저장본을 다시 쓰므로 비용이 두 번 들지 않는다.
+              try {
+                const r1 = await fetch(`/api/question_sessions/${encodeURIComponent(ctx.session_id)}/review?stage=first`, { method: 'POST', signal });
+                const w1 = await r1.json();
+                const first = (w1 && w1.review) ? w1.review : w1;
+                if (first && !first.error && Array.isArray(first.clause_results)) {
+                  reviewResult = first;
+                  revisionResult = {
+                    revision: { summary: { issue_clause_count: Number((first.clause_meta || {}).issue_clause_count || 0) } },
+                    clause_results: first.clause_results,
+                    meta: first.clause_meta || null
+                  };
+                  analyzeState.previewReady = true;
+                  document.getElementById('resultTitle').innerText = '검토 결과(1차) — 시니어 재검토 중';
+                  setAnalyzeStage(4, '시니어 재검토 중', '진행 중');
+                  addMsg('bot', '1차 검토 결과를 먼저 보여드려요. 시니어 관점 재검토가 끝나면 놓친 쟁점을 더해 결과를 갱신하고, 그때 수정본 다운로드가 열립니다.');
+                  buildResult();
+                }
+              } catch (e1) {
+                if (e1 && e1.name === 'AbortError') throw e1;
+              }
+            }
             if (ctx.session_id) {
               const res = await fetch(`/api/question_sessions/${encodeURIComponent(ctx.session_id)}/review`, { method: 'POST', signal });
               const wrap = await res.json();
@@ -1126,6 +1171,10 @@ INTERNAL_DEMO_CHAT_HTML = """<!doctype html>
 
             reviewResult = deepResult;
             analyzeState.deepDone = true;
+            if (analyzeState.previewReady) {
+              document.getElementById('resultTitle').innerText = '검토 결과(시니어 재검토 반영)';
+              addMsg('bot', '시니어 재검토까지 끝났어요. 결과를 갱신했고 수정본을 내려받을 수 있습니다.');
+            }
             // 실제 서버 소요 시간으로 expectedTotalSec 보정 (타이머 정확도 향상)
             if (deepResult && typeof deepResult.review_elapsed_sec === 'number') {
               const actualSec = deepResult.review_elapsed_sec;
@@ -1818,7 +1867,7 @@ INTERNAL_DEMO_CHAT_HTML = """<!doctype html>
       const panel = document.getElementById('csPanel');
       if (!panel) return;
       const cs = (meta0 && meta0.change_set && typeof meta0.change_set === 'object') ? meta0.change_set : null;
-      const deep = (typeof analyzeState === 'undefined') || !analyzeState || analyzeState.deepDone === true;
+      const deep = (typeof analyzeState === 'undefined') || !analyzeState || analyzeState.deepDone === true || analyzeState.previewReady === true;
       const briefWrap = document.getElementById('briefPanelWrap');
       if (!cs || !deep) {
         panel.hidden = true;
@@ -1923,7 +1972,7 @@ INTERNAL_DEMO_CHAT_HTML = """<!doctype html>
       if (!secs || secs.length === 0) { wrap.hidden = true; el.innerHTML = ''; if (det) det.open = true; return; }
       // 1차(규칙만) 결과로 검토의견서를 그리지 않는다 — 요청 답변·수정안은 정밀 검토(조항 지목 요청 직접 검토)가 정한다.
       // 1차 결과를 보여 주면 "해당 조항 없음"·"현재 문언으로 커버" 같은 미확정 답이 결론처럼 보인다(2026-11-02 실측).
-      if (typeof analyzeState !== 'undefined' && analyzeState && analyzeState.deepDone !== true) {
+      if (typeof analyzeState !== 'undefined' && analyzeState && analyzeState.deepDone !== true && analyzeState.previewReady !== true) {
         el.innerHTML = '<div style="color:#5b7086;">정밀 검토가 끝나면 검토의견서(요청 답변·쟁점별 수정 전/후)가 여기에 표시됩니다.</div>';
         wrap.hidden = false;
         return;

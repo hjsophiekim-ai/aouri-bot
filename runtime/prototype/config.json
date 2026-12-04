@@ -1,9 +1,9 @@
 {
   "_comment": "검토 시제품 설정(2026-12-02). 모델명은 여기 한 곳에만 둔다. 환경변수 AI_MODEL_REASONING 이 있으면 그것이 우선한다.",
   "procedure_version": "proto-v2",
-  "model": "claude-opus-5-5",
-  "effort": "high",
-  "max_tokens": 64000,
+  "model": "claude-sonnet-5-5",
+  "effort": "medium",
+  "max_tokens": 128000,
   "price_per_mtok": {
     "claude-opus-5-5": {
       "input": 4.0,
