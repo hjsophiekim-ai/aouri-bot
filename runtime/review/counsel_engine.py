@@ -174,13 +174,22 @@ def _merge(first: dict[str, Any], extra: dict[str, Any], prefix: str = "S") -> d
         add.append(it)
     out["issues"] = list(first.get("issues") or []) + add
     out["clause_sweep"] = list(first.get("clause_sweep") or []) + list(extra.get("clause_sweep") or [])
-    out["confirm_questions"] = list(first.get("confirm_questions") or []) + [
-        q for q in extra.get("confirm_questions") or [] if q not in (first.get("confirm_questions") or [])]
+    # 2차 검토가 1차 질문을 말만 바꿔 다시 묻는 경우("이 판은 이미 협의한 수정본인가요?" 두 번)도 한 번만(2026-12-07)
+    from runtime.review.business_brief import _bigrams, _near_dup
+
+    qs = list(first.get("confirm_questions") or [])
+    kept = [_bigrams(q) for q in qs]
+    for q in extra.get("confirm_questions") or []:
+        if q in qs or _near_dup(q, kept):
+            continue
+        qs.append(q)
+        kept.append(_bigrams(q))
+    out["confirm_questions"] = qs
     return out
 
 
 def review(*, contract_text: str, entity: str, review_focus: str, answers: dict[str, Any] | None,
-           source_docx: bytes | None = None, call: Any = None) -> dict[str, Any]:
+           source_docx: bytes | None = None, call: Any = None, filename: str = "") -> dict[str, Any]:
     """사내변호사 엔진 실행. 반환: {'result': ProtoResult, 'output', 'coverage': {...}, 'usd', 'seconds', 'provider', 'model'}.
     call: 모델 호출 함수(시험에서 바꿔 끼운다) — 기본 runtime.prototype.review.call_claude."""
     from runtime.prototype import review as P
@@ -189,6 +198,9 @@ def review(*, contract_text: str, entity: str, review_focus: str, answers: dict[
     provider = pick_provider()
     kw = dict(contract_text=contract_text, entity=entity or "", answers=dict(answers or {}),
               source_path=source_docx, provider=provider)
+    if str(filename or "").strip():
+        # 파일명("…_수정본", "회신") — 이미 협의한 판인지 판단하는 단서(절차 지침 원칙 10, 2026-12-07)
+        kw["filename"] = str(filename).strip()
     rec = call(review_focus=review_focus or "", **kw)
     out = rec["output"]
     usd, secs = float(rec.get("usd") or 0.0), float(rec.get("seconds") or 0.0)
@@ -300,6 +312,7 @@ def apply(*, clause_results: list[dict[str, Any]], meta: dict[str, Any], run: di
 
 def try_apply(*, clause_results: list[dict[str, Any]], meta: dict[str, Any], contract_text: str, entity: str,
               review_focus: str | None, answers: dict[str, Any] | None, source_docx: bytes | None = None,
+              filename: str = "",
               call: Any = None) -> list[dict[str, Any]]:
     """실행 조건이 맞으면 엔진을 돌려 결과를 바꾸고, 아니면(또는 실패하면) 기존 결과를 그대로 돌려준다."""
     ok, why = should_run() if call is None else (True, "")
@@ -308,7 +321,7 @@ def try_apply(*, clause_results: list[dict[str, Any]], meta: dict[str, Any], con
         return clause_results
     try:
         run = review(contract_text=contract_text, entity=entity, review_focus=review_focus or "", answers=answers,
-                     source_docx=source_docx, call=call)
+                     source_docx=source_docx, call=call, filename=filename)
     except Exception as exc:  # noqa: BLE001 - 실패하면 기존 엔진 결과로 계속
         logger.warning("counsel engine failed — legacy result kept: %s", exc)
         meta["counsel_engine"] = {"used": False, "reason": "실행 실패 — 기존 엔진 결과 사용", "error": str(exc)[:500]}

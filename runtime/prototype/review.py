@@ -103,6 +103,25 @@ SCHEMA: dict[str, Any] = _obj({
     # 회사 검토 기준 항목의 적용 여부(원칙 7) — "항목 | 적용/비적용/확인 필요 | 이유 | 쟁점id,…" 한 줄씩. 기준이 없으면 빈 배열
     "criteria_check": _STRS,
 })
+# 스키마에 칸을 더하지 않는다: 2026-12-07 실측으로 지금 스키마가 엄격 출력 문법 한도 바로 아래다. 쟁점 객체에 문자열 칸 둘,
+# 또는 맨 위 문자열 배열 하나만 더해도 API 가 400("compiled grammar is too large")을 돌려주고 모든 검토가 기존 엔진으로
+# 떨어졌다. 양보안·상대방용 사유는 action 문장 끝에 표지("양보안:", "상대방 사유:")로 받고 split_action 이 나눈다.
+
+_RX_ACTION_TAG = re.compile(r"\s*(?:/\s*)?(양보안|상대방\s*사유)\s*[:：]\s*")
+
+
+def split_action(action: str) -> tuple[str, str, str]:
+    """"조치 … 양보안: … 상대방 사유: …" → (조치, 양보안, 상대방용 사유). 표지가 없으면 (action, "", "")."""
+    text = str(action or "")
+    parts = _RX_ACTION_TAG.split(text)
+    main, fb, note = parts[0].strip(), "", ""
+    for tag, val in zip(parts[1::2], parts[2::2]):
+        val = val.strip().rstrip("/").strip()
+        if tag.startswith("양보"):
+            fb = val
+        else:
+            note = val
+    return main, fb, note
 
 
 def _canon_state(v: str) -> str:
@@ -217,8 +236,10 @@ def _checklist_block() -> str:
     return "[유형별 필수 조항 체크리스트(절차 지침 원칙 9 에 따라 적용)]\n" + path.read_text(encoding="utf-8").strip()
 
 
-def user_text(*, contract_text: str, entity: str, review_focus: str, answers: dict[str, Any]) -> str:
+def user_text(*, contract_text: str, entity: str, review_focus: str, answers: dict[str, Any], filename: str = "") -> str:
     parts = [f"[의뢰 회사(우리)] {entity or '(미지정 — 계약서에서 우리 쪽을 판단하고 근거를 our_party 에 적을 것)'}"]
+    if filename:
+        parts.append(f"[계약서 파일명] {filename}")
     crit = _criteria_block(entity)
     if crit:
         parts.append(crit)
@@ -234,7 +255,7 @@ def user_text(*, contract_text: str, entity: str, review_focus: str, answers: di
 
 
 def cache_key(cfg: dict[str, Any], *, contract_text: str, images: list[tuple[str, bytes]], entity: str,
-              review_focus: str, answers: dict[str, Any]) -> str:
+              review_focus: str, answers: dict[str, Any], filename: str = "") -> str:
     h = hashlib.sha256()
     for part in (cfg["procedure_version"], hashlib.sha256(procedure_text().encode()).hexdigest(),
                  ("" if cfg.get("provider", "anthropic") == "anthropic" else cfg["provider"]), cfg["model"],
@@ -242,7 +263,8 @@ def cache_key(cfg: dict[str, Any], *, contract_text: str, images: list[tuple[str
                  json.dumps(answers or {}, ensure_ascii=False, sort_keys=True),
                  *([hashlib.sha256(_criteria_block(entity).encode()).hexdigest()] if _criteria_block(entity) else []),
                  *([hashlib.sha256(_checklist_block().encode()).hexdigest()] if _checklist_block() else []),
-                 *[hashlib.sha256(d).hexdigest() for _, d in images]):
+                 *[hashlib.sha256(d).hexdigest() for _, d in images],
+                 *([filename] if filename else [])):
         h.update(part.encode("utf-8"))
         h.update(b"\x00")
     return h.hexdigest()[:32]
@@ -270,12 +292,12 @@ class ReplayMiss(RuntimeError):
 
 def call_claude(*, contract_text: str, entity: str, review_focus: str, answers: dict[str, Any],
                 source_path: Path | bytes | None = None, mode: str = "live",
-                provider: str | None = None) -> dict[str, Any]:
+                provider: str | None = None, filename: str = "") -> dict[str, Any]:
     """{'output': 정형 결과, 'usage': {...}, 'usd': 실제 비용, 'seconds', 'cached': bool, 'key'}."""
     cfg = load_config(provider)
     images = docx_images(source_path)
     key = cache_key(cfg, contract_text=contract_text, images=images, entity=entity, review_focus=review_focus,
-                    answers=answers)
+                    answers=answers, filename=filename)
     cpath = CACHE_DIR / f"{key}.json"
     if cpath.exists() and mode != "refresh":
         rec = json.loads(cpath.read_text(encoding="utf-8"))
@@ -287,7 +309,7 @@ def call_claude(*, contract_text: str, entity: str, review_focus: str, answers: 
         raise CostCapExceeded(f"예상 비용 ${est['usd']} > 계약당 상한 ${cfg['cost_cap_usd_per_contract']}")
     if cfg["provider"] == "openai":
         rec = _call_openai(cfg, images=images, est=est, text=user_text(
-            contract_text=contract_text, entity=entity, review_focus=review_focus, answers=answers))
+            contract_text=contract_text, entity=entity, review_focus=review_focus, answers=answers, filename=filename))
         CACHE_DIR.mkdir(parents=True, exist_ok=True)
         cpath.write_text(json.dumps(rec, ensure_ascii=False, indent=1), encoding="utf-8")
         return {**rec, "cached": False, "key": key}
@@ -303,7 +325,7 @@ def call_claude(*, contract_text: str, entity: str, review_focus: str, answers: 
         content.append({"type": "text", "text": f"위 이미지 {len(images)}개는 계약서 본문·별첨에 들어 있는 표·글자 이미지다. "
                                                 "판독한 내용은 계약 내용으로 다루고, 인용할 때는 '[이미지 판독]'이라고 밝힌다(quote 에는 넣지 않는다)."})
     content.append({"type": "text", "text": user_text(contract_text=contract_text, entity=entity,
-                                                      review_focus=review_focus, answers=answers)})
+                                                      review_focus=review_focus, answers=answers, filename=filename)})
     t0 = time.perf_counter()
     # 긴 응답을 받는 도중 사내망·프록시가 연결을 끊는 일이 있다(2026-12-03 실측: WinError 10054).
     # 스트림 중간 끊김은 SDK 가 재시도하지 않으므로 여기서 다시 요청한다(최대 3회, 간격을 늘려 가며).
@@ -494,11 +516,13 @@ def to_review(out: dict[str, Any], *, contract_text: str) -> ProtoResult:
             "clause_title": _s(it.get("clause_title")), "issue_title": _s(it.get("title")),
             "risk_tier": it.get("risk"), "severity": it.get("risk"), "review_category": _CAT.get(_s(it.get("action_type")), "권장수정"),
             "is_requested_clause_review": True,   # 제목·현재·위험·조치 문장을 잘라 쓰지 않고 그대로 싣는다
-            "brief_current": _s(it.get("current")), "brief_risk": _s(it.get("problem")), "brief_action": _s(it.get("action")),
+            "brief_current": _s(it.get("current")), "brief_risk": _s(it.get("problem")), "brief_action": split_action(_s(it.get("action")))[0],
             "brief_checks": checks, "original_text": q, "problem": _s(it.get("problem")),
             "redline_instruction": ri, "suggested_rewrite": repl if ri else None,
             "has_rewrite_change": bool(ri), "is_prototype": True,
             "compliance_basis": _s(it.get("compliance_basis")).strip(),
+            "fallback": split_action(_s(it.get("action")))[1],
+            "counterparty_note": split_action(_s(it.get("action")))[2],
         })
     kept = {c["finding_id"] for c in crs}
     coverage = []

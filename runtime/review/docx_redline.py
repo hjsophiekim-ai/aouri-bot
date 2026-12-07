@@ -45,6 +45,16 @@ def action_class(cr: dict[str, Any]) -> str:
     return "필수 수정" if str(cr.get("risk_tier") or "").upper() == "HIGH" else "협상 권고"
 
 
+_RX_CLIENT_STATEMENT = re.compile(
+    r"[^.。]*(?:사용자|의뢰인|요청자)(?:도|는|가|의)?\s[^.。]*?(?:진술|답변|[다라]고\s*했|밝혔|말했)[^.。]*[.。]?")
+
+
+def _strip_internal(text: str) -> str:
+    """메모에서 의뢰인(사업팀)이 질문 답변으로 한 말을 옮긴 문장을 뺀다 — "사용자도 반환조건이 없다고 했다".
+    변경추적본은 상대방에게 가는 파일이라 우리 쪽 내부 대화가 드러나면 안 된다(2026-12-07)."""
+    return re.sub(r"\s{2,}", " ", _RX_CLIENT_STATEMENT.sub(" ", str(text or ""))).strip()
+
+
 def comment_text(cr: dict[str, Any]) -> str:
     """메모 — 수정 이유 / 우리 회사에 생길 위험 / 미확정 조건. 짧게, 확정되지 않은 법률 판단은 단정하지 않는다."""
     def one(*keys: str, limit: int = 260) -> str:
@@ -54,11 +64,29 @@ def comment_text(cr: dict[str, Any]) -> str:
                 return v if len(v) <= limit else v[:limit].rsplit(" ", 1)[0] + " …(검토의견서 참고)"
         return ""
 
+    und0 = [str(u).split(" — ")[0].strip() for u in cr.get("undecided_terms") or [] if str(u).strip()]
+    _rw0 = str(cr.get("suggested_rewrite") or cr.get("replacement_text") or "")
+    if _rw0:
+        from runtime.review.business_brief import grounded_undecided
+        und0 = grounded_undecided(und0, _rw0)
+    note = _strip_internal(" ".join(str(cr.get("counterparty_note") or "").split()))
+    if note:
+        # 상대방에게 보낼 수 있는 메모(2026-12-07). 변경추적본은 사업팀이 상대방에게 그대로 보내는 파일이다 —
+        # 등급·"우리 회사 위험"·"법무 승인 필요"·의뢰인 진술 같은 내부 판단은 싣지 않고 검토의견서에만 둔다.
+        lines = [f"[수정 요청] {str(cr.get('display_path') or '').strip()}".strip(), f"사유: {note}"]
+        if und0:
+            lines.append("협의할 조건: " + "; ".join(dict.fromkeys(und0)))
+        return "\n".join(lines)
     risk = str(cr.get("risk_tier") or "MEDIUM").upper()
     head = f"[{risk} · {action_class(cr)}] {str(cr.get('display_path') or '').strip()}".strip()
-    reason = one("brief_action", "rewrite_reason", "problem")
-    harm = one("brief_risk", "our_company_risk", "worst_case_scenario")
+    reason = _strip_internal(one("brief_action", "rewrite_reason", "problem"))
+    harm = _strip_internal(one("brief_risk", "our_company_risk", "worst_case_scenario"))
     und = [str(u).split(" — ")[0].strip() for u in cr.get("undecided_terms") or [] if str(u).strip()]
+    _rw = str(cr.get("suggested_rewrite") or cr.get("replacement_text") or "")
+    if _rw:
+        # 이 메모가 붙는 수정 문구에 실제로 있는 조건만(2026-12-07, 예전 결과의 값이 섞이던 문제)
+        from runtime.review.business_brief import grounded_undecided
+        und = grounded_undecided(und, _rw)
     lines = [head, f"수정 이유: {reason or '검토의견서 참고'}", f"우리 회사 위험: {harm or '검토의견서 참고'}",
              "미확정 조건: " + ("; ".join(dict.fromkeys(und)) + " — 서명 전 확정 필요" if und else "없음")]
     memo = " ".join(str(cr.get("drafting_memo") or "").split())
@@ -1006,6 +1034,9 @@ def build_redline_docx(
     def _ws(x: str) -> str:
         return " ".join(str(x or "").split()) if normalize_whitespace else str(x or "")
 
+    # 이번 실행에서 새로 넣은 단락 — 같은 조 뒤에 신설이 여럿이면 앞서 넣은 것 뒤에 차례로 붙인다.
+    # 매번 원래 조의 끝에 넣으면 제5조의4·제5조의3·제5조의2 처럼 거꾸로 쌓였다(2026-12-07 리뷰 매체 광고 계약).
+    _inserted_paras: dict[int, int] = {}   # 넣은 단락 id → 그 신설 조의 "의" 번호(제5조의3 → 3, 항 신설은 0)
     for cr in applicable:
         cid = str(cr.get("clause_id") or "")
         orig_clause = orig_by_id.get(cid) or {}
@@ -1062,6 +1093,14 @@ def build_redline_docx(
             if _end is None:
                 _note(cr, "not_found", f"신설 위치({_loc})의 조를 문서에서 찾지 못함")
                 continue
+            _m_sub = (re.match(r"^\s*제\s*\d+\s*조\s*의\s*(\d+)", _final)
+                      or re.search(r"제\s*\d+\s*조\s*의\s*(\d+)\s*신설", _loc))
+            _my_sub = int(_m_sub.group(1)) if _m_sub else 0
+            if _anchor_p is None:
+                # 앞서 넣은 신설 조 가운데 번호가 작은 것(또는 같은 조의 항) 뒤로 — 처리 순서와 무관하게 제5조의2·3·4 차례가 된다.
+                while (_end + 1 < len(_all) and id(_all[_end + 1]) in _inserted_paras
+                       and (_my_sub == 0 or _inserted_paras[id(_all[_end + 1])] <= _my_sub)):
+                    _end += 1
             _after = _all[_end]
             _base = _after.find(f"{W}pPr")
             _lines = [ln.strip() for ln in _final.split("\n") if ln.strip()]
@@ -1076,6 +1115,7 @@ def build_redline_docx(
             for _ln in _lines:
                 _new_ps.append(_make_ins_paragraph(_ln, ids, author, date, _base))
             _insert_after_el(body, _after, _new_ps)
+            _inserted_paras.update({id(p): _my_sub for p in _new_ps})
             if not _new_ps:
                 _note(cr, "no_text", "반영할 문구가 없음")
                 continue

@@ -309,6 +309,30 @@ def undecided_terms(new_text: str, *, contract_text: str, answers_text: str) -> 
     return out
 
 
+def grounded_undecided(terms: list[str], new_text: str) -> list[str]:
+    """보여 주는 수정 문구에 실제로 있는 미확정 조건만 남긴다(2026-12-07).
+
+    같은 조항에 쌓인 다른 검토 결과(예전 엔진의 "연 6% 지연손해금", "10영업일")의 값이
+    최종 문구에 없는데도 "미확정 조건(합의 전): 6퍼센트" 로 실린 문제가 있었다. 숫자가 든
+    조건은 문구에 그 숫자·단위가 있어야 하고, 빈칸 이름은 문구에 빈칸이 있어야 한다."""
+    t = _norm(new_text).replace("퍼센트", "%")
+    # 빈칸: "[ ]"·"○○" 같은 빈 자리, 또는 "[지정 선적항]" 처럼 이름을 적은 대괄호 자리
+    has_blank = bool(_RX_PLACEHOLDER.search(_s(new_text)) or re.search(r"\[[^\[\]\n]{1,40}\]", _s(new_text)))
+    out: list[str] = []
+    for u in terms or []:
+        u = _s(u).strip()
+        if not u or u in out:
+            continue
+        head = u.split(" — ")[0]
+        if re.search(r"\d", head):
+            nums = [_norm(m.group(0)).replace("퍼센트", "%") for m in _RX_TERM.finditer(head)] or re.findall(r"\d[\d,.]*", head)
+            if nums and all(_norm(n) in t for n in nums):
+                out.append(u)
+        elif has_blank:
+            out.append(u)
+    return out
+
+
 # ── 원문 위치 대조 ───────────────────────────────────────────────────────────
 
 def _art_of(path: str) -> str:
@@ -592,6 +616,11 @@ def build_business_brief(
             undecided = [_s(x) for x in full["undecided_labels"]]
             if edit is not None:
                 edit.undecided = list(undecided)
+        if edit is not None:
+            edit.undecided = grounded_undecided(edit.undecided, edit.new_text)
+            undecided = list(edit.undecided)
+        elif rw:
+            undecided = grounded_undecided(undecided, rw)
         kind = KIND_REVISION if (rw or (status == STATUS_PENDING)) else KIND_CHECK
         if cat == _CAT_ACCEPT:
             kind = KIND_DECISION
@@ -693,6 +722,7 @@ def build_business_brief(
                     segments=[["+", s_new]] if not s_target else [list(x) for x in _ds(s_target, s_new)])
                 if full.get("undecided_labels"):
                     s_edit.undecided = [_s(x) for x in full["undecided_labels"]]   # 짝 항목도 같은 항목 이름으로
+                s_edit.undecided = grounded_undecided(s_edit.undecided, s_new)
                 for u in s_edit.undecided:
                     if u not in item.undecided:
                         item.undecided.append(u)
@@ -1283,7 +1313,9 @@ def brief_sections(b: BusinessBrief) -> list[tuple[str, list[tuple[str, str]]]]:
     s2: list[tuple[str, str]] = []
     for it in must:
         where = ", ".join(c for c in it.clauses if c)
-        s2.append(("h", f"□ {it.title}" + (f" ({where})" if where else "") + (f" [{it.risk}]" if it.risk else "")))
+        # 쟁점 번호를 함께 적는다 — 번호는 모든 쟁점에 매기므로, 여기서 빼면 3절이 "쟁점 2 → 쟁점 4" 로 건너뛰어
+        # 빠진 쟁점이 있는 것처럼 읽히고 1절의 "→ 쟁점 3" 참조가 가리킬 곳이 없다(2026-12-07).
+        s2.append(("h", f"□ {it.no} {it.title}".replace("□  ", "□ ") + (f" ({where})" if where else "") + (f" [{it.risk}]" if it.risk else "")))
         if it.action_type != "사업부 결정" and it.problem:
             s2.append(("p", f"위험: {_two(it.problem, 1)}"))
         s2.append(("k", f"정할 것: {_two(it.action, 1)}"))
@@ -1310,6 +1342,9 @@ def brief_sections(b: BusinessBrief) -> list[tuple[str, list[tuple[str, str]]]]:
             if cur or rsk:
                 s3.append(("p", " ".join(x for x in (cur, rsk) if x)))
         s3.append(("k", f"조치: {_two(it.action, n)}"))
+        if it.fallback and it.risk != "LOW":
+            # 협상 양보안 — 상대방이 1안을 거절할 때 받아들일 최소선(2026-12-07, 협상 가능한 의견)
+            s3.append(("m", f"양보안(상대가 거절하면): {_two(it.fallback, 1)}"))
         _change_block(s3, it)
     if not s3:
         s3.append(("p", "그 밖에 고칠 조항은 없습니다."))
@@ -1318,24 +1353,38 @@ def brief_sections(b: BusinessBrief) -> list[tuple[str, list[tuple[str, str]]]]:
     s4: list[tuple[str, str]] = []
     seen: set[str] = set()
     shown = {_check_key(it.action) for it in must}
-    for it in b.cards:
-        for c in it.checks:
-            k = _check_key(c.what)
-            if k in seen or k in shown:
-                continue
-            seen.add(k)
-            s4.append(("p", f"□ {c.what} — {c.who} / {c.when}"))
-    for c in b.general_checks:
+    kept: list[set[str]] = []
+    for c in [c for it in b.cards for c in it.checks] + list(b.general_checks):
         k = _check_key(c.what)
-        if k not in seen:
-            seen.add(k)
-            s4.append(("p", f"□ {c.what} — {c.who} / {c.when}"))
+        if k in seen or k in shown or _near_dup(c.what, kept):
+            continue
+        seen.add(k)
+        kept.append(_bigrams(c.what))
+        s4.append(("p", f"□ {c.what} — {c.who} / {c.when}"))
     if not s4:
         s4.append(("p", "위 필수 확정 사항 외에 계약 전에 따로 확인할 사항이 없습니다."))
     out.append(("4. 계약 전 확인사항", s4))
 
     out.append(("5. 파일 안내", [("m", "함께 받는 파일: 계약서 변경추적본·클린본(국·영 수정 문구 반영). 상세 근거는 법무 내부 분석본에 있습니다.")]))
     return out
+
+
+def _bigrams(text: str) -> set[str]:
+    t = re.sub(r"[^가-힣A-Za-z0-9]", "", _s(text))
+    return {t[i:i + 2] for i in range(len(t) - 1)}
+
+
+def _near_dup(text: str, kept: list[set[str]]) -> bool:
+    """확인 사항이 이미 실린 것과 사실상 같은 내용인지 — 다른 검토 단계가 같은 확인을 말만 바꿔 낸 경우
+    ("출연자A와 리뷰미디어의 출연 계약과 초상 이용 범위 확인" / "출연자A는 … 출연 계약과 초상·영상 이용 범위는?")
+    한 번만 싣는다(2026-12-07). 짧은 문장끼리는 우연히 겹치기 쉬워 비교하지 않는다."""
+    a = _bigrams(text)
+    if len(a) < 10:
+        return False
+    for b in kept:
+        if len(b) >= 10 and len(a & b) / min(len(a), len(b)) >= 0.4:
+            return True
+    return False
 
 
 def _two(text: str, n: int = 2) -> str:
@@ -1377,7 +1426,8 @@ def _change_block(rows: list[tuple[str, str]], it: "BriefItem") -> None:
     # 항 신설은 추가 문장만 — 변경추적본에서 읽은 조각에는 앞 문단 전체가 '유지'로 붙어 와 한 블록이 길어진다
     segs = [["+", e.new_text]] if e.mode == "항 신설" else (e.segments or [["+", e.new_text]])
     rows.append(("d", json.dumps(_compact_segments(segs), ensure_ascii=False)))
-    und = it.undecided or e.undecided
+    # 보여 주는 문구에 실제로 있는 조건만 — 같은 쟁점의 다른(숨은) 수정안 값이 섞이지 않게(2026-12-07)
+    und = grounded_undecided(it.undecided or e.undecided, e.new_text)
     if und:
         rows.append(("m", f"미확정 조건(합의 전): {', '.join(und)}"))
 

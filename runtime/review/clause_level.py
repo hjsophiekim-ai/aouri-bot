@@ -10161,7 +10161,7 @@ def build_clause_level_result(
         _new_crs = _counsel.try_apply(
             clause_results=clause_results, meta=meta, contract_text=str(text or ""), entity=str(entity or ""),
             review_focus=review_focus, answers=answers if isinstance(answers, dict) else None,
-            source_docx=source_docx_bytes,
+            source_docx=source_docx_bytes, filename=str(filename or ""),
         )
         if _new_crs is not clause_results:
             clause_results = _new_crs
