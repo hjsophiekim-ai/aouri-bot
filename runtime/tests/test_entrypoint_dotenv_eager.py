@@ -256,7 +256,10 @@ class CanonicalDotenvActivatesAITest(unittest.TestCase):
             (os.getenv("OPENAI_API_KEY") or "").strip(),
             "canonical .env did not populate OPENAI_API_KEY",
         )
-        self.assertEqual(cfg.provider, "openai")
+        # .env 가 LLM_PROVIDER=anthropic 을 고르면(2026-12-07, OpenAI 키 만료로
+        # 전환) 그 선택을 따른다. 요점은 차가운 프로세스에서 AI 가 켜지는 것이다.
+        wanted = (os.getenv("LLM_PROVIDER") or "openai").strip().lower()
+        self.assertEqual(cfg.provider, wanted if wanted in ("openai", "anthropic") else "openai")
         self.assertTrue(is_ai_enabled(cfg), "AI must auto-activate from the canonical .env")
 
     def test_docs_repo_env_holds_no_secret_any_more(self) -> None:

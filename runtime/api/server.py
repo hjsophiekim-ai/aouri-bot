@@ -288,6 +288,15 @@ def _statute_decisions_for(
     )
 
 
+def _ai_max_tokens(cfg: Any, budget: int) -> int:
+    """짧은 AI 호출의 출력 상한. 상한값들은 GPT 토큰 기준으로 잡혀 있었는데,
+    Claude 는 같은 한국어 문장에 토큰을 약 2배 쓴다. 그대로 두면 JSON 이 중간에
+    잘려 사전 질문 생성·문구 다듬기가 실패한다(2026-12-07). 그래서 Anthropic
+    이면 2배로 잡고, 설정값(ANTHROPIC_MAX_TOKENS)을 넘기지 않는다."""
+    n = budget * 2 if str(getattr(cfg, "provider", "")) == "anthropic" else budget
+    return min(int(cfg.max_tokens), n)
+
+
 def _build_question_plan(
     *,
     entity: str,
@@ -322,7 +331,7 @@ def _build_question_plan(
             review_focus=review_focus if isinstance(review_focus, str) else None,
             max_questions=int(max_questions),
             timeout_sec=cfg.timeout_sec,
-            max_tokens=min(cfg.max_tokens, 2200),
+            max_tokens=_ai_max_tokens(cfg, 2200),
             temperature=min(cfg.temperature, 0.1),
         )
     except Exception as exc:  # noqa: BLE001 - 질문 계획 실패가 업로드를 막지 않는다
@@ -597,7 +606,7 @@ def create_handler(service: RuleQueryService):
                         HTTPStatus.OK,
                         {
                             "enabled": True,
-                            "provider": "openai",
+                            "provider": cfg.provider,
                             "model": cfg.model,
                             "elapsed_sec": round(dt, 4),
                             "ok": True,
@@ -610,7 +619,7 @@ def create_handler(service: RuleQueryService):
                         HTTPStatus.OK,
                         {
                             "enabled": True,
-                            "provider": "openai",
+                            "provider": cfg.provider,
                             "model": cfg.model,
                             "elapsed_sec": round(dt, 4),
                             "ok": False,
@@ -1184,7 +1193,7 @@ def create_handler(service: RuleQueryService):
             ai_used = bool(isinstance(meta_ai, dict) and meta_ai.get("used"))
             result["ai"] = {
                 "enabled": ai_enabled,
-                "provider": "openai" if ai_enabled else "mock",
+                "provider": cfg.provider if ai_enabled else "mock",
                 "model": cfg.model,
                 "used": ai_used,
                 "detail": meta_ai,
@@ -3570,7 +3579,7 @@ def create_handler(service: RuleQueryService):
                             contract_text=str(text),
                             clause_headings=headings,
                             timeout_sec=cfg.timeout_sec,
-                            max_tokens=min(cfg.max_tokens, 600),
+                            max_tokens=_ai_max_tokens(cfg, 600),
                             temperature=cfg.temperature,
                             max_questions=5,
                         )
@@ -3581,7 +3590,9 @@ def create_handler(service: RuleQueryService):
                         entity=str(entity),
                         contract_type=str(contract_type),
                         timeout_sec=cfg.timeout_sec,
-                        max_tokens=min(cfg.max_tokens, 700),
+                        # 질문 수에 비례해 잡는다. 고정 700 은 질문 5개 이상이면
+                        # JSON 배열이 중간에 잘렸다(2026-12-07).
+                        max_tokens=_ai_max_tokens(cfg, max(700, 320 * len(q_items))),
                         temperature=cfg.temperature,
                     )
                     ai_meta = {"prioritize": pri_meta, "polish": pol_meta}
@@ -3683,7 +3694,7 @@ def create_handler(service: RuleQueryService):
                     entity=str(entity),
                     contract_type=str(contract_type),
                     timeout_sec=cfg.timeout_sec,
-                    max_tokens=min(cfg.max_tokens, 900),
+                    max_tokens=_ai_max_tokens(cfg, 900),
                     temperature=cfg.temperature,
                 )
                 result["draft_text"] = new_text
