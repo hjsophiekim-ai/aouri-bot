@@ -227,6 +227,32 @@ def review(*, contract_text: str, entity: str, review_focus: str, answers: dict[
             "provider": rec.get("provider") or provider, "model": rec.get("model"), "cached": bool(rec.get("cached"))}
 
 
+def _bare_label(label: str) -> str:
+    """'광고주(㈜일룸)' → '광고주', '“Company”' → 'Company'."""
+    return re.sub(r"\s*[(（].*$", "", str(label or "")).strip(" ‘’'\"“”")
+
+
+def _use_counsel_parties(meta: dict[str, Any], role: dict[str, Any], contract_text: str) -> None:
+    """마지막 검증(verification_gate.ensure_current)이 쓸 우리·상대방 호칭을 엔진이 정한 호칭으로 바꾼다.
+
+    검증 입력은 기존 엔진의 당사자 추정에서 왔는데, 그 추정이 틀리면(2026-12-04 시뮬: 임차인 계약에서 우리=임대인,
+    해외 딜러 계약에서 우리=Dealer) 우리에게 유리한 수정이 '우리 보호 축소'·'책임 방향 역전' 으로 막혔다.
+    엔진의 호칭이 계약서에 실제로 쓰였을 때만 바꾼다."""
+    ours, theirs = _bare_label(role.get("our_label")), _bare_label(role.get("counterparty_label"))
+    if not ours or not theirs or ours == theirs or ours not in contract_text or theirs not in contract_text:
+        return
+    vg = meta.get("verification_gate") if isinstance(meta.get("verification_gate"), dict) else None
+    if vg is None:
+        return
+    inp = vg.setdefault("inputs", {})
+    old_o, old_t = list(inp.get("ours") or []), list(inp.get("theirs") or [])
+    inp["ours"] = list(dict.fromkeys([ours, *[x for x in old_o if x not in (theirs,) and x not in old_t]]))
+    inp["theirs"] = list(dict.fromkeys([theirs, *[x for x in old_t if x not in (ours,) and x not in old_o]]))
+    inp["party_confirmed"] = True
+    vg["version"] = None   # 호칭이 바뀌었으니 저장된 검증은 무효 — 출력 직전에 다시 검증한다
+    meta["counsel_parties"] = {"ours": ours, "theirs": theirs, "replaced": {"ours": old_o, "theirs": old_t}}
+
+
 def apply(*, clause_results: list[dict[str, Any]], meta: dict[str, Any], run: dict[str, Any]) -> list[dict[str, Any]]:
     """기존 엔진 결과(clause_results·meta)를 사내변호사 엔진 결과로 바꾼다. 새 clause_results 를 돌려준다.
     기존 엔진의 결과는 버리지 않고 meta['legacy_engine'] 에 건수만 남긴다(법무 비교용)."""
@@ -237,6 +263,18 @@ def apply(*, clause_results: list[dict[str, Any]], meta: dict[str, Any], run: di
     low = [c for c in crs if str(c.get("risk_tier")) == "LOW"]
     general = [{"what": q, "who": "사업부", "when": "서명 전"} for q in (pr.meta["prototype"].get("confirm_questions") or [])
                if str(q).strip()]
+    # 유형별 필수 조항 가운데 없음·불충분인데 어느 쟁점에도 잇지 않은 항목 — 모델이 쟁점으로 만들지 않았어도 조용히 빠지지 않게
+    # 체결 전 확인 사항으로 싣는다(2026-12-04 시뮬: 경쟁사 출연 금지·반부패 조항 부재를 체크리스트에만 적고 쟁점에서 빠뜨림)
+    ids = {str(c.get("counsel_issue_id") or c.get("finding_id") or c.get("clause_id") or "") for c in crs}
+    for row in pr.meta["prototype"].get("checklist") or []:
+        st = str(row.get("status") or "")
+        item = re.sub(r"^\s*필수\s*[:：]\s*", "", str(row.get("item") or "")).strip()
+        if not item or item.startswith("함정") or st not in ("없음", "불충분"):
+            continue
+        if any(str(i) in ids for i in row.get("issue_ids") or []):
+            continue
+        general.append({"what": f"[유형별 필수 조항] {item} — 계약서에 {'없음' if st == '없음' else '불충분'}. 넣을지(보완할지) 확인",
+                        "who": "법무·사업부", "when": "서명 전"})
     if general and crs:
         crs[0].setdefault("brief_checks", []).extend(general)
     meta["legacy_engine"] = {"clause_results": len(clause_results),
@@ -246,6 +284,7 @@ def apply(*, clause_results: list[dict[str, Any]], meta: dict[str, Any], run: di
                               "source": "counsel_engine"}
     meta["party_role"] = {**(meta.get("party_role") or {}), **pr.meta["party_role"]} \
         if isinstance(meta.get("party_role"), dict) else pr.meta["party_role"]
+    _use_counsel_parties(meta, pr.meta["party_role"], run.get("contract_text") or "")
     # 기존 엔진의 거래 판단·시나리오 서술은 다른 쟁점 목록을 전제로 쓴 것이라 섞으면 서로 어긋난다
     for k in ("deal_assessment", "deal_scenarios", "overall_recommendation"):
         meta.pop(k, None)
@@ -254,7 +293,8 @@ def apply(*, clause_results: list[dict[str, Any]], meta: dict[str, Any], run: di
                               "issues": len(crs), "high": len(high), "medium": len(med), "low": len(low),
                               "dropped": pr.dropped, "sweep_coverage": run.get("coverage"),
                               **{k: pr.meta["prototype"].get(k) for k in
-                                 ("deal_summary", "money_flows", "regulatory", "clause_sweep", "confirm_questions")}}
+                                 ("deal_summary", "money_flows", "regulatory", "clause_sweep", "confirm_questions",
+                                  "checklist", "criteria_check")}}
     return crs
 
 
@@ -273,7 +313,7 @@ def try_apply(*, clause_results: list[dict[str, Any]], meta: dict[str, Any], con
         logger.warning("counsel engine failed — legacy result kept: %s", exc)
         meta["counsel_engine"] = {"used": False, "reason": "실행 실패 — 기존 엔진 결과 사용", "error": str(exc)[:500]}
         return clause_results
-    return apply(clause_results=clause_results, meta=meta, run=run)
+    return apply(clause_results=clause_results, meta=meta, run={**run, "contract_text": contract_text})
 
 
 __all__ = ["apply", "article_keys", "engine_mode", "pick_provider", "review", "should_run", "swept_keys", "try_apply"]

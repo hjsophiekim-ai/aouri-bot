@@ -308,7 +308,10 @@ def parse_parties(text: str) -> list[PartyEntry]:
         m = re.match(r"^\s*(?P<label>갑|을|병|정)\s*(?:[（(][^)）]*[)）])?\s*[:：]\s*(?P<name>.*)$", line)
         if m:
             label = m.group("label")
-            name, prov = _unbracket(_s(m.group("name")))
+            # "갑: 주식회사 퍼시스 대표이사 (인)" — 한 줄에 대표자·날인 표시가 붙은 서명란은 그 앞까지만 법인명이다
+            # (2026-12-04 시뮬: '주식회사 퍼시스' ≠ '주식회사 퍼시스 대표이사 (인)' 을 자료 충돌로 보고 전달본을 막았다)
+            _nm = re.sub(r"\s+(?:대표이사|대표자|대표|사장|代表)(?:\s.*)?$|\s*[（(]\s*인\s*[)）]\s*$", "", _s(m.group("name"))).strip()
+            name, prov = _unbracket(_nm)
             pe = parties.get(label) or PartyEntry(label=label)
             pe.sign_name, pe.sign_provisional = name, prov
             pe.evidence.append(f"서명란 '{line[:80]}'")

@@ -316,6 +316,11 @@ def _art_of(path: str) -> str:
     return m.group(1) if m else ""
 
 
+def _arts_in(path: str) -> set[str]:
+    """위치 표기에 나오는 모든 조 번호 — "제2조 일정표 / 제6조 ②" 는 2·6."""
+    return set(re.findall(r"제\s*(\d+)\s*조", _s(path)))
+
+
 def _host_paths(target: str, clauses: list[Any] | None) -> list[str]:
     """고칠 문장이 실제로 들어 있는 조항 경로들(가장 좁은 것 먼저)."""
     key = _flat(target)[:40]
@@ -544,9 +549,11 @@ def build_business_brief(
             loc_clean = re.sub(r"\s*(?:교체|해당 문장 보완)\s*$", "", loc)
             if edit_type == "replace" and target:
                 hosts = _host_paths(target, clauses)
-                if hosts and _art_of(loc) and all(_art_of(h) != _art_of(loc) for h in hosts):
-                    status, status_reason = STATUS_PENDING, f"수정 위치({loc_clean})와 고칠 문장이 있는 조항({hosts[0]})이 다르다"
-                    impact = "위치를 바로잡기 전에는 별첨 문구를 반영하지 않습니다."
+                if hosts and _art_of(loc) and all(_art_of(h) not in _arts_in(loc) for h in hosts):
+                    # 위치 표기("제2조 일정표 / 제6조 ②")는 사람이 읽는 꼬리표다. 고칠 문장이 원문에서 실제로 찾아졌으면 그 조항이 정답
+                    # 위치다 — 꼬리표가 어긋났다고 전달본을 막지 않고 찾은 위치로 바로잡는다(변경추적본도 위치 표기가 아니라 고칠 문장으로
+                    # 반영한다). 반복된 전달 보류(2026-12-07 매거진C 협업 계약: '수정 위치와 고칠 문장이 있는 조항이 다르다')의 원인.
+                    loc_clean = hosts[0]
                 elif hosts and hosts[0] != loc_clean and re.search(r"제\s*\d+\s*(?:항|호)", hosts[0]):
                     # 고칠 문장이 실제로 든 가장 좁은 항·호로 적는다 — 위치와 문안의 조항번호를 맞춘다.
                     loc_clean = hosts[0]
@@ -654,6 +661,8 @@ def build_business_brief(
             item_ref.appendix = "pending-link"
             setattr(edit, "_item", item_ref)
             setattr(edit, "_src", cid)
+            # 법령 준수를 위한 축소 수정(원칙 8) — 출력 품질 게이트의 '수정 방향 위반' 에서 뺀다
+            setattr(edit, "_compliance", _s(full.get("compliance_basis")).strip())
         # 같은 요청의 다른 수정(조항 지목 검토 13.3 신설 + 4.1 로열티 존속 등) — 한 쟁점 아래 모든 수정 문구를 싣는다.
         # 화면 카드·변경추적본에는 있는데 검토의견서 별첨에 대표 수정 하나만 실리던 문제(2026-11-03).
         _tids = [_s(x) for x in full.get("translation_ids") or []]

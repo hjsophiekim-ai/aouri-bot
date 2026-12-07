@@ -263,6 +263,9 @@ _RX_ABSENT_AFTER = re.compile(r"^[^.。\n]{0,25}?(?:누락|없(?:음|다|어|고
 _RX_ABSENT_LIST = re.compile(r"(?:누락|빠진|없는|결번)\s*(?:된\s*)?(?:조항|조문|조)?\s*[(（:：][^)）.。\n]{0,80}$")
 _RX_LAW_CITE = re.compile(r"(?:법|법률|령|규칙|시행령|시행규칙|고시)\s*제\s*\d+\s*조")
 _RX_CONTRACT_REF = re.compile(r"(?:본|이|당해|위|해당)\s*계약(?:서)?\s*$")
+#: 글 안의 법령 이름("상가건물 임대차보호법", "하도급법", "약관법", "개인정보 보호법 시행령")
+_RX_LAW_NAME = re.compile(r"(?<![가-힣])(?![가-힣]*(?:방|입|사|용|문|해|기|편|위|적|불|합|어|수|요|비)법(?:[은는이가을를의에과와도]|$|[^가-힣]))"
+                          r"[가-힣A-Za-z]{2,}\s?(?:법률|법|시행령|시행규칙)(?:[은는이가을를의에과와도·,)\s]|$)")
 
 
 def _refs(text: str) -> list[tuple[str, str]]:
@@ -295,12 +298,23 @@ def check_references(brief: Any, contract_text: str, clauses: list[Any] | None =
         if "신설" in _s(getattr(e, "mode", "")) or "신설" in _s(getattr(e, "location", "")):
             created |= {k for k, _ in _refs(_s(getattr(e, "location", "")))}
             created |= {k for k, _ in _refs(_s(getattr(e, "new_text", ""))[:40])}
+    for e in getattr(brief, "appendix", []) or []:
+        # 조 머리글로 시작하는 수정 문구는 조 신설이다(표시 방식이 '신설' 이 아니어도)(2026-12-04 시뮬: 제10조의2 신설을 다른 쟁점이 참조)
+        if re.match(r"\s*제\s*\d+\s*조(?:\s*의\s*\d+)?\s*[(（]", _s(getattr(e, "new_text", ""))):
+            created |= {k for k, _ in _refs(_s(getattr(e, "new_text", ""))[:40])}
     out: list[Violation] = []
     seen: set[tuple[str, str]] = set()
 
     def scan(where: str, text: str) -> None:
+        # 같은 글(쟁점 설명·답변)이 법령을 들고 있으면 계약에 없는 번호의 '제N조' 는 그 법령 조문이다 — 앞 문장에서 법을 밝히고
+        # 뒤 문장에서 "제15조는 불리한 약정을 무효로 한다", "경영간섭(제18조)" 처럼 이어 쓴다(2026-12-04 시뮬 실측).
+        # '본 계약 제N조' 처럼 계약이라고 밝힌 참조는 그대로 검사한다.
+        law_ctx = bool(_RX_LAW_NAME.search(_s(text)))
         if arts:
             for k, raw in _refs(text):
+                if law_ctx and k not in arts and not re.search(
+                        rf"(?:본|이|당해|위|해당)\s*계약(?:서)?\s*{re.escape(raw)}", _s(text)):
+                    continue
                 if k not in arts and k not in created and (where, k) not in seen:
                     seen.add((where, k))
                     out.append(Violation("조항 참조 오류", where, f"계약에 없는 조항 '{raw}'"))
@@ -336,8 +350,8 @@ def check_direction(brief: Any, contract_text: str, ours: list[str], theirs: lis
     out: list[Violation] = []
     for e in getattr(brief, "appendix", []) or []:
         new = _s(getattr(e, "new_text", ""))
-        if not new.strip():
-            continue
+        if not new.strip() or _s(getattr(e, "_compliance", "")).strip():
+            continue   # 법령 준수를 위해 우리 권리를 좁히는 수정은 근거 법령을 밝혔으므로 방향 위반이 아니다
         added = _added_part(_s(getattr(e, "current_text", "")), new)
         for b in check_added_text(added, contract_text=contract_text, ours=ours, theirs=theirs):
             out.append(Violation("수정 방향 위반", _s(getattr(e, "no", "")) or _s(getattr(e, "location", "")),

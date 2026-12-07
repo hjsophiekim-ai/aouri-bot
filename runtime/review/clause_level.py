@@ -10137,6 +10137,8 @@ def build_clause_level_result(
         meta["revision_set_check"] = _check_revision_set(
             clause_results, clause_index=_clause_index, contract_text=str(text or ""),
             ours=[o for o in dict.fromkeys(_ours_rs) if o],
+            theirs=[str(p.get("label") or "") for p in _pm.get("parties") or [] if isinstance(p, dict)
+                    and not p.get("is_our_company") and p.get("label")],
         )
     except Exception as exc:  # noqa: BLE001 - 검증 실패가 검토 결과 전체를 막지 않게
         logger.warning("revision set check failed: %s", exc)
@@ -10173,6 +10175,9 @@ def build_clause_level_result(
                 meta["revision_set_check"] = _crs_check(
                     clause_results, clause_index=_clause_index, contract_text=str(text or ""),
                     ours=[o for o in dict.fromkeys(_ours_c) if o],
+                    theirs=[x for x in dict.fromkeys([str(_pr_c.get("counterparty_label") or ""),
+                             *[str(p.get("label") or "") for p in _pm_c.get("parties") or [] if isinstance(p, dict)
+                               and not p.get("is_our_company")]]) if x],
                 )
             except Exception as exc:  # noqa: BLE001
                 meta["revision_set_check"] = {"error": str(exc)}

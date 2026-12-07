@@ -426,6 +426,16 @@ def _article_end(paras: list[ET.Element], art_index: dict[str, list[int]], art: 
 
 # ── 텍스트→runs 교체 ────────────────────────────────────────────────────────────
 
+def _dedupe_lead_marker(para: str, target: str, repl: str) -> str:
+    """단락 머리 번호("③ ")는 남고 그 뒤 문장만 바꾸는데 교체 문구도 같은 번호로 시작하면 번호가 두 번 찍힌다("③ ③ 갑은 …").
+    대상 문장 바로 앞이 그 번호로 끝나면 교체 문구의 번호를 뗀다(2026-12-04 시뮬)."""
+    i = para.find(target) if target else -1
+    m = re.match(r"\s*([①-⑳]|\d+(?:\.\d+)*\.?|\(\d+\))\s+", repl or "")
+    if i < 0 or not m:
+        return repl
+    return repl[m.end():] if para[:i].rstrip().endswith(m.group(1)) else repl
+
+
 def _replace_para_with_tracked_changes(
     para: ET.Element,
     old_text: str,
@@ -1158,6 +1168,7 @@ def build_redline_docx(
         # 거의 같은 문안이라 "신규 항 추가" 로 처리하면 같은 단락이 중복된다.
         _sub_target = str(_ri.get("target_text") or "").strip()
         _sub_repl = _strip_display_markers(str(_ri.get("replacement_text") or "")).strip()
+        _sub_repl = _dedupe_lead_marker(_para_text(target_para), _sub_target, _sub_repl)
         _substituted = (
             str(_ri.get("edit_type") or "") == "replace" and bool(_sub_target) and bool(_sub_repl)
             and _sub_target in _para_text(target_para) and len(_sub_target) <= len(_para_text(target_para))
@@ -1180,7 +1191,7 @@ def build_redline_docx(
                 _note(cr, "not_found", "고칠 문장이 여러 단락에 걸쳐 있어 위치를 확정하지 못함 — 자동 적용 보류")
                 continue
             if old_core:
-                new_full = para_now.replace(old_core, suggested, 1)
+                new_full = para_now.replace(old_core, _dedupe_lead_marker(para_now, old_core, suggested), 1)
             else:
                 lead = re.match(r"^\s*(?:\d+(?:\.\d+)*\.?|제\s*\d+\s*조(?:\s*\([^)]*\))?|[①-⑳]|\(\d+\))\s*", para_now)
                 lead_txt = lead.group(0) if lead and not suggested.startswith(lead.group(0).strip()) else ""

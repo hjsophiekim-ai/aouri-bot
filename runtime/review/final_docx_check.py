@@ -32,7 +32,8 @@ NOT_REFLECTED = "제안만 있음·파일 미반영"
 _RX_SYSTEM_BANNER = re.compile(r"^\s*\[(?:검증\s*미통과\s*초안|협상\s*초안[^\]]*)\]|^\s*(?:UNVERIFIED DRAFT|DRAFT FOR NEGOTIATION)")
 _RX_LEAD_NO = re.compile(r"^\s*(?:\(\d+\)|[①-⑳]|\d+(?:\.\d+)*\.?(?=\s))\s*")
 _RX_SUB = re.compile(r"^\s*(\d+)\.(\d+)\s")
-_RX_CIRCLED = re.compile(r"^\s*([①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳])")
+#: "②-2"·"②의2" 는 ② 뒤에 붙인 가지 번호다 — ② 중복으로 세지 않는다(2026-12-04 시뮬: 신설 가지 항 때문에 수정안 3건 보류)
+_RX_CIRCLED = re.compile(r"^\s*([①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳])(?!\s*(?:[-–]|의)\s*\d)")
 _RX_INTERNAL = re.compile(r"\[(?:추가\s*권고|HIGH|MEDIUM|LOW|필수수정|권장수정|검토\s*의견|수정\s*이유)[^\]]*\]|수정\s*이유\s*[:：]|"
                           r"우리\s*회사\s*위험\s*[:：]|아우리봇|검증\s*미통과")
 
@@ -174,6 +175,17 @@ def _owner(problem: dict[str, Any], live: list[dict[str, Any]]) -> list[dict[str
         return [cr for cr in live if _s(cr.get("clause_id")) == problem["owner"]]
     tok = _ws(problem.get("token"))
     out = []
+    if problem["code"] in ("DUP_ARTICLE", "DUP_SUBNO"):
+        # 중복 번호는 그 조에 들어간 수정안 탓이다. 번호 글자('②')로 찾으면 '②' 가 든 모든 수정안이 걸려
+        # 무관한 수정안까지 보류됐다(2026-12-04 시뮬: '제2조 안 ② 2회' 로 9건 보류).
+        art = re.sub(r"\s", "", _s(problem.get("where")))
+        for cr in live:
+            ri = cr.get("redline_instruction") if isinstance(cr.get("redline_instruction"), dict) else {}
+            loc = re.sub(r"\s", "", _s(ri.get("edit_location")) or _s(cr.get("display_path")))
+            m = re.match(r"(제\d+조)(?!의)", loc)
+            if art and m and m.group(1) == art:
+                out.append(cr)
+        return out
     for cr in live:
         ri = cr.get("redline_instruction") if isinstance(cr.get("redline_instruction"), dict) else {}
         rep = _ws(ri.get("final_clause_text") or ri.get("replacement_text") or cr.get("suggested_rewrite"))
@@ -181,6 +193,31 @@ def _owner(problem: dict[str, Any], live: list[dict[str, Any]]) -> list[dict[str
             out.append(cr)
         elif problem["code"] in ("DUP_ARTICLE", "DUP_SUBNO") and _s(cr.get("display_path")).split(" ")[0] == problem.get("where"):
             out.append(cr)
+    return out
+
+
+def _renumber_new_article(problem: dict[str, Any], live: list[dict[str, Any]], accepted: list[str]) -> list[str]:
+    """신설 조("제9조의2")를 두 수정안이 같은 번호로 넣었으면 뒤의 것을 다음 빈 가지 번호로 옮긴다 — 보류하지 않는다
+    (2026-12-04 시뮬: 해지 조항 신설 2건이 모두 '제9조의2' 를 써서 전달 보류)."""
+    m = re.fullmatch(r"제(\d+)의(\d+)조", re.sub(r"\s", "", _s(problem.get("where"))))
+    if problem.get("code") != "DUP_ARTICLE" or not m:
+        return []
+    art, sub = m.group(1), m.group(2)
+    rx = re.compile(rf"^\s*제\s*{art}\s*조\s*의\s*{sub}(?!\d)")
+    owners = [cr for cr in live if rx.match(_proposal_text(cr))
+              and not (cr.get("redline_instruction") or {}).get("held")]
+    if len(owners) < 2:
+        return []
+    used = {int(h.group(2)) for p in accepted for h in [_RX_ART_HEAD.match(p)] if h and h.group(1) == art and h.group(2)}
+    nxt = max(used | {int(sub)}) + 1
+    out = []
+    for cr in owners[1:]:
+        ri = cr.get("redline_instruction") if isinstance(cr.get("redline_instruction"), dict) else {}
+        for d, k in ((ri, "replacement_text"), (ri, "final_clause_text"), (cr, "suggested_rewrite")):
+            if _s(d.get(k)):
+                d[k] = rx.sub(f"제{art}조의{nxt}", _s(d[k]), count=1)
+        out.append(f"{_s(cr.get('display_path'))}({_s(cr.get('clause_id'))}): renumbered 제{art}조의{sub}→제{art}조의{nxt} — DUP_ARTICLE")
+        nxt += 1
     return out
 
 
@@ -261,6 +298,10 @@ def run(session: dict[str, Any], review_result: dict[str, Any], *, build: Any, m
             break
         actions = []
         for p in probs:
+            renum = _renumber_new_article(p, shown, accepted)
+            if renum:
+                actions += renum
+                continue
             owners = _owner(p, shown)
             if len(owners) > 1 and p["code"] in ("DUP_ARTICLE", "DUP_SUBNO", "DUP_SENTENCE"):
                 # 같은 조의 중복은 흐름·연결 검토가 만든 수정안을 남기고 다른 수정안부터 고친다

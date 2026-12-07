@@ -85,6 +85,53 @@ def _our_obligation(target: str, ours: list[str] | None) -> bool:
     return bool(m and m.group(1) in labels)
 
 
+_RX_OUR_RESTRICTION = re.compile(r"할\s*수\s*없|하지\s*(?:아니|못)|청구하지|포기|이의를?\s*제기하지")
+_RX_THEIR_SHIELD = re.compile(r"책임을?\s*지지\s*아니|책임지지|면책|한도로|넘지\s*않|초과하지\s*않")
+_RX_DEEMED = re.compile(r"(?:합격|승인|인수|수락)(?:한|된)\s*것으로\s*(?:본|보)")
+#: 우리 의무에 위약금·손해배상 예정이 걸린 문장 — 우리 부담 문장이므로 통째로 바꾸는 것이 맞다(2026-12-04 시뮬: 건당 위약금)
+_RX_OUR_PENALTY = re.compile(r"(?:하여야|해야)\s*(?:하며|하고|한다)[^.。]{0,80}(?:위약금|배상금|지체상금)|위반\w*\s*(?:경우|때|시)?[^.。]{0,40}(?:위약금|배상금)")
+
+
+def _label_set(labels: list[str] | None) -> set[str]:
+    return {re.sub(r"\s*[(（].*$", "", str(o)).strip(" ‘’'\"“”") for o in labels or [] if o}
+
+
+def _party_then(t: str, labels: set[str], rx: re.Pattern[str]) -> bool:
+    """같은 문장 안에서 그 당사자가 주어(…은/는/이/가, …의 책임은)로 나온 뒤 rx 가 나오는가."""
+    for lab in labels:
+        if not lab:
+            continue
+        for m in re.finditer(rf"{re.escape(lab)}[’'\"”]?(?:의\s*[가-힣]*(?:책임|의무)[가-힣]*)?\s*(?:은|는|이|가)\s", t):
+            if rx.search(re.split(r"[.。]", t[m.end():], maxsplit=1)[0]):
+                return True
+    return False
+
+
+def _holder(sentence: str, rx: str, ours: list[str] | None, theirs: list[str] | None) -> str:
+    """rx(권리 표지) 앞에서 가장 가까운 주제어(…은/는) 당사자 — 조건절 안의 '…이/가' 주어("임대인이 위반하면")는 권리자가 아니다."""
+    m = re.search(rx, sentence or "")
+    if not m:
+        return ""
+    head = sentence[:m.start()]
+    best, side = -1, ""
+    for lab_side, labs in (("ours", _label_set(ours)), ("theirs", _label_set(theirs))):
+        for lab in labs:
+            for mm in re.finditer(rf"{re.escape(lab)}[’'\"”]?\s*(?:은|는)\s", head):
+                if mm.start() > best:
+                    best, side = mm.start(), lab_side
+    if side:
+        return side
+    return "theirs" if _party_then(sentence, _label_set(theirs), re.compile(rx)) else ""
+
+
+def _against_us(target: str, ours: list[str] | None, theirs: list[str] | None) -> bool:
+    """교체 대상 문장이 그 자체로 우리에게 불리한가 — 우리 권리를 막거나("매수인은 … 청구할 수 없다", 간주 합격)
+    상대방 책임을 막는("매도인의 손해배상책임은 … 한도로") 문장이면 통째로 바꾸는 것이 맞다(2026-12-04 시뮬 실측)."""
+    t = str(target or "")
+    return bool(_party_then(t, _label_set(ours), _RX_OUR_RESTRICTION) or _party_then(t, _label_set(theirs), _RX_THEIR_SHIELD)
+                or _RX_DEEMED.search(t) or _party_then(t, _label_set(ours), _RX_OUR_PENALTY))
+
+
 def _protective_loss(target: str, replacement: str, ours: list[str] | None = None) -> list[str]:
     """교체 전 문구에 있던 보호 낱말 중 교체 후 문구에 없는 것."""
     lost: list[str] = []
@@ -111,8 +158,8 @@ def _retention(target: str, replacement: str) -> float:
 _PROTECTION_MARKERS: tuple[tuple[str, str], ...] = (
     ("근저당", r"근저당권?"), ("질권", r"질권"), ("상계", r"상계"), ("기한이익 상실", r"기한이\s*도래한\s*것으로\s*본다"),
     ("보증", r"연대하여\s*보증|연대\s*보증|보증한다|보증인"), ("물상보증", r"물상보증"),
-    ("사용 승인", r"사용(?:을)?\s*(?:승인|승낙)"), ("환급·반환", r"반환(?:한다|하여야)|환급"),
-    ("대위변제", r"대신\s*변제"), ("손해배상", r"손해를?\s*배상"), ("해지권", r"해지할\s*수\s*있"),
+    ("사용 승인", r"사용(?:을)?\s*(?:승인|승낙)"), ("환급·반환", r"반환(?:한다|하여야|하고|하며|할|하기로)|환급"),
+    ("대위변제", r"대신\s*변제"), ("손해배상", r"손해를?\s*배상"), ("해지권", r"해지할\s*수\s*있|해지하거나[^.。]{0,60}수\s*있"),
     ("면책", r"면책"), ("승계", r"승계"),
 )
 _RX_SUBJECT = re.compile(r"[“\"]([^”\"]{1,10})[”\"](?:은|는|이|가)\s")
@@ -146,7 +193,7 @@ def _apply(body: str, edits: list[tuple[dict[str, Any], dict[str, Any]]]) -> str
 
 
 def _check_applied_set(edits: list[tuple[dict[str, Any], dict[str, Any]]], body: str,
-                       report: dict[str, Any]) -> dict[str, Any]:
+                       report: dict[str, Any], ours: list[str] | None = None, theirs: list[str] | None = None) -> dict[str, Any]:
     """수정안 전부를 함께 반영한 계약에서 보호 표지가 줄었으면 원인 수정안의 자동 적용을 보류한다."""
     before = _inventory(body)
     after = _inventory(_apply(body, edits))
@@ -160,6 +207,14 @@ def _check_applied_set(edits: list[tuple[dict[str, Any], dict[str, Any]]], body:
             t = str(ri.get("target_text") or "")
             r = str(ri.get("replacement_text") or ri.get("final_clause_text") or "")
             if len(re.findall(rx, t)) > len(re.findall(rx, r)):
+                # 법령 준수 축소(원칙 8)는 보호가 줄어드는 것이 의도다
+                if str(cr.get("compliance_basis") or "").strip():
+                    continue
+                # 줄어든 표지가 모두 상대방의 권리·우리에게 불리한 문장 안에 있으면("임대인은 … 해지할 수 있다") 우리 보호가 아니다
+                # (2026-12-04 시뮬: 임대인 해지권을 법정 요건으로 좁힌 수정을 '해지권 감소' 로 보류)
+                hit = [x for x in re.split(r"(?<=[.。])\s+", t) if re.search(rx, x)]
+                if hit and theirs and all(_holder(x, rx, ours, theirs) == "theirs" or _against_us(x, ours, theirs) for x in hit):
+                    continue
                 _hold(cr, ri, f"수정안을 모두 반영하면 계약 전체에서 기존 보호({name})가 줄어듦 — 보완 문장으로 넣을지 담당자가 확인해야 함", report)
                 blamed.append(str(cr.get("clause_id") or ""))
     flipped: list[str] = []
@@ -209,6 +264,7 @@ def check_revision_set(
     clause_index: Any,
     contract_text: str,
     ours: list[str] | None = None,
+    theirs: list[str] | None = None,
 ) -> dict[str, Any]:
     """제자리에서 위치·번호를 정리하고, 검증 실패 항목은 자동 적용을 보류한다."""
     report: dict[str, Any] = {"relocated": [], "renumbered": [], "held": [], "reference_errors": [],
@@ -311,6 +367,11 @@ def check_revision_set(
                                          "to": ri["edit_location"]})
         _sync_practical_position(cr, ri)
     created |= {k for k in used_articles}
+    # 수정 문구가 조 머리글("제10조(갱신 …)")로 시작하면 그 조를 새로 만드는 것이다 — 그 번호를 참조해도 된다(2026-12-04 시뮬)
+    for _cr, _ri in edits:
+        _m = re.match(r"\s*제\s*(\d+)\s*조(?:\s*의\s*\d+)?\s*[(（]", str(_ri.get("replacement_text") or _ri.get("final_clause_text") or ""))
+        if _m:
+            created.add(_m.group(1))
 
     # 3. 교체 — 위치·대상·기존 보호
     for cr, ri in edits:
@@ -324,11 +385,15 @@ def check_revision_set(
         if _RX_INSTRUCTION.search(repl):
             _hold(cr, ri, "문안에 수정 지시문(\"다음과 같이 수정한다\" 등)이 섞여 있음 — 계약 문장만 남겨 담당자가 확정해야 함", report)
             continue
+        if str(cr.get("compliance_basis") or "").strip():
+            # 법령 준수를 위해 우리 권리를 좁히는 수정(원칙 8) — 기존 보호가 줄어드는 것이 의도다
+            _sync_practical_position(cr, ri)
+            continue
         lost = _protective_loss(target, repl, ours)
         kept_ratio = _retention(target, repl)
         if lost and kept_ratio < 0.6:
             _hold(cr, ri, "교체하면 기존 보호 문구(" + "·".join(lost[:5]) + ")가 사라짐 — 보호 축소 여부를 담당자가 확인해야 함", report)
-        elif len(_norm(target)) >= 40 and kept_ratio < 0.35:
+        elif len(_norm(target)) >= 40 and kept_ratio < 0.35 and not _against_us(target, ours, theirs):
             # 보호 낱말 목록에 없는 권리 문언(예: 마케팅 라이선스의 범위·재편집 권한)도 통째로 지워질 수 있다 —
             # 실측(2026-10-21): 이용 범위 한 줄을 보완하려던 문안이 라이선스 호 전체를 대체했다.
             _hold(cr, ri, "교체 문구가 기존 문언 대부분을 지움 — 기존 문언을 두고 보완 문장으로 넣을지 담당자가 확인해야 함", report)
@@ -394,7 +459,7 @@ def check_revision_set(
 
     # 5. 전체 반영 — 남은 수정안을 **모두 함께** 계약 원문에 넣은 뒤 기존 보호가 줄었는지, 의무 주체가 바뀌었는지 본다
     #    (2026-10-30 천안 임대차: 제14조 특약을 짧은 문장으로 갈아 끼우면 상계·대위변제·연대보증·주차장 승인이 한꺼번에 사라진다).
-    report["protections_checked"] = _check_applied_set(edits, body, report)
+    report["protections_checked"] = _check_applied_set(edits, body, report, ours, theirs)
 
     if report["held"]:
         report["status"] = "REVISION_SET_HELD"

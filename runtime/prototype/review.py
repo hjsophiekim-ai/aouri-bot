@@ -89,13 +89,51 @@ SCHEMA: dict[str, Any] = _obj({
         "action_type": {"type": "string", "enum": ["필수수정", "권장수정", "체결 전 확인", "사업부 결정"]},
         "current": _STR, "problem": _STR, "action": _STR,
         "rewrite": _obj({"location": _STR, "target_text": _STR, "replacement_text": _STR}),
+        # 우리에게 유리한 조항을 법령 준수를 위해 좁히는 수정이면 그 법령·조문(원칙 8). 아니면 빈 문자열.
+        "compliance_basis": _STR,
         "outside_actions": {"type": "array", "items": _obj({"what": _STR, "who": _STR, "when": _STR})},
     })},
     "clause_sweep": {"type": "array", "items": _obj({"clause_path": _STR,
                                                      "verdict": {"type": "string", "enum": ["유지", "수정", "삭제", "확인"]},
                                                      "note": _STR})},
     "confirm_questions": _STRS,
+    # 유형별 필수 조항 대조(원칙 9) — "유형 | 항목 | 있음/불충분/없음/해당 없음 | 쟁점id,…" 한 줄씩.
+    # 객체 배열로 두면 엄격 출력 문법이 한도를 넘어 API 가 400 을 돌려준다(2026-12-04 실측) — 문자열로 받고 코드가 나눈다.
+    "checklist": _STRS,
+    # 회사 검토 기준 항목의 적용 여부(원칙 7) — "항목 | 적용/비적용/확인 필요 | 이유 | 쟁점id,…" 한 줄씩. 기준이 없으면 빈 배열
+    "criteria_check": _STRS,
 })
+
+
+def _canon_state(v: str) -> str:
+    """모델이 적은 상태 값을 정해진 낱말로 — "비비적용" 같은 반복·군더더기를 바로잡는다."""
+    t = re.sub(r"\s+", "", str(v or ""))
+    for pat, out in (("해당없음", "해당 없음"), ("비적용", "비적용"), ("확인", "확인 필요"), ("불충분", "불충분"),
+                     ("없음", "없음"), ("적용", "적용"), ("있음", "있음"), ("해당", "해당")):
+        if pat in t:
+            return out
+    return str(v or "").strip()
+
+
+def parse_rows(rows: Any, keys: tuple[str, ...]) -> list[dict[str, Any]]:
+    """"A | B | C | id1,id2" 줄을 {키: 값} 으로 — 마지막 칸(issue_ids)은 목록. 이미 객체면 그대로 둔다."""
+    out: list[dict[str, Any]] = []
+    for r in rows or []:
+        if isinstance(r, dict):
+            out.append(r)
+            continue
+        parts = [x.strip() for x in str(r or "").split("|")]
+        if not any(parts):
+            continue
+        parts += [""] * (len(keys) - len(parts))
+        head, tail = parts[:len(keys) - 1], " | ".join(parts[len(keys) - 1:])
+        d: dict[str, Any] = dict(zip(keys[:-1], head))
+        for k in ("status", "applies"):
+            if k in d:
+                d[k] = _canon_state(d[k])
+        d[keys[-1]] = [x.strip() for x in re.split(r"[,，\s]+", tail) if x.strip()]
+        out.append(d)
+    return out
 
 
 # ── 입력 ────────────────────────────────────────────────────────────────────
@@ -167,11 +205,26 @@ def _criteria_block(entity: str) -> str:
     return f"[회사 검토 기준 — 우리 법무팀 내부 기준문서(절차 지침 0-7 에 따라 적용)]\n{body}" if body else ""
 
 
+def type_checklist_enabled() -> bool:
+    """유형별 필수 조항 체크리스트를 붙이는가. COUNSEL_TYPE_CHECKLIST=off 로 끈다(비교 실험용)."""
+    return (os.environ.get("COUNSEL_TYPE_CHECKLIST") or "on").strip().lower() not in ("0", "off", "false", "no")
+
+
+def _checklist_block() -> str:
+    path = HERE / "type_checklists.md"
+    if not type_checklist_enabled() or not path.exists():
+        return ""
+    return "[유형별 필수 조항 체크리스트(절차 지침 원칙 9 에 따라 적용)]\n" + path.read_text(encoding="utf-8").strip()
+
+
 def user_text(*, contract_text: str, entity: str, review_focus: str, answers: dict[str, Any]) -> str:
     parts = [f"[의뢰 회사(우리)] {entity or '(미지정 — 계약서에서 우리 쪽을 판단하고 근거를 our_party 에 적을 것)'}"]
     crit = _criteria_block(entity)
     if crit:
         parts.append(crit)
+    chk = _checklist_block()
+    if chk:
+        parts.append(chk)
     parts.append(f"[사용자 검토 요청]\n{review_focus or '(별도 요청 없음 — 계약 전반 검토)'}")
     if answers:
         parts.append("[사용자 답변(사용자 진술 — 계약서와 다르면 사실로 쓰지 말 것)]\n"
@@ -188,6 +241,7 @@ def cache_key(cfg: dict[str, Any], *, contract_text: str, images: list[tuple[str
                  cfg.get("effort", ""), hashlib.sha256(contract_text.encode()).hexdigest(), entity, review_focus,
                  json.dumps(answers or {}, ensure_ascii=False, sort_keys=True),
                  *([hashlib.sha256(_criteria_block(entity).encode()).hexdigest()] if _criteria_block(entity) else []),
+                 *([hashlib.sha256(_checklist_block().encode()).hexdigest()] if _checklist_block() else []),
                  *[hashlib.sha256(d).hexdigest() for _, d in images]):
         h.update(part.encode("utf-8"))
         h.update(b"\x00")
@@ -418,7 +472,9 @@ def to_review(out: dict[str, Any], *, contract_text: str) -> ProtoResult:
         ri: dict[str, Any] | None = None
         if repl:
             ok = not target or _in_source(target, src)
-            if ok and ours:
+            compliance = _s(it.get("compliance_basis")).strip()
+            if ok and ours and not compliance:
+                # 법령 준수를 위해 우리 권리를 좁히는 수정(원칙 8)은 근거 법령이 있으면 '우리에게 불리' 로 걷어내지 않는다
                 ok = not check_added_text(_added_part(target, repl), contract_text=contract_text, ours=ours, theirs=theirs)
                 ok = ok and not check_weakening(target, repl, ours=ours, theirs=theirs)
             if ok:
@@ -442,6 +498,7 @@ def to_review(out: dict[str, Any], *, contract_text: str) -> ProtoResult:
             "brief_checks": checks, "original_text": q, "problem": _s(it.get("problem")),
             "redline_instruction": ri, "suggested_rewrite": repl if ri else None,
             "has_rewrite_change": bool(ri), "is_prototype": True,
+            "compliance_basis": _s(it.get("compliance_basis")).strip(),
         })
     kept = {c["finding_id"] for c in crs}
     coverage = []
@@ -457,7 +514,9 @@ def to_review(out: dict[str, Any], *, contract_text: str) -> ProtoResult:
                            "counterparty_label": _s(out.get("counterparty_label"))},
             "prototype": {"deal_summary": out.get("deal_summary"), "money_flows": out.get("money_flows"),
                           "regulatory": out.get("regulatory"), "clause_sweep": out.get("clause_sweep"),
-                          "confirm_questions": out.get("confirm_questions"), "dropped": dropped}}
+                          "confirm_questions": out.get("confirm_questions"), "dropped": dropped,
+                          "checklist": parse_rows(out.get("checklist"), ("type", "item", "status", "issue_ids")),
+                          "criteria_check": parse_rows(out.get("criteria_check"), ("item", "applies", "reason", "issue_ids"))}}
     return ProtoResult(clause_results=crs, meta=meta, coverage=coverage, dropped=dropped)
 
 

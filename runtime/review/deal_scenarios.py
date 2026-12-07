@@ -118,8 +118,10 @@ _RX_NEG = re.compile(r"shall\s+not\s+be\s+(?:liable|obliged|required|responsible
                      r"|is\s+not\s+(?:liable|obliged)|no\s+obligation\s+to\s+(?:indemnify|defend)|not\s+be\s+(?:liable|obliged)\s+to\s+indemnify"
                      r"|책임(?:을|이)?\s*(?:지지|부담하지)\s*(?:아니한|아니하|않)|면책(?:되|된)", re.I)
 _RX_EXCEPT = re.compile(r"\b(?:except|save)\s+(?:to\s+the\s+extent|where|insofar\s+as|in\s+the\s+case)|unless\s+(?:caused|resulting|arising)"
+                        # "excluding any claim … arising from the acts or omissions of Dealer"(2026-12-04 시뮬)
+                        r"|\b(?:excluding|other\s+than|but\s+not\s+including)\b"
                         r"|다만[^.]{0,40}(?:경우|때)에?는", re.I)
-_RX_TO_EXTENT = re.compile(r"(?:only\s+)?to\s+the\s+extent\s+(?:that\s+)?(?:such\s+\w+\s+)?(?:arises?|arising|results?|resulting|is\s+caused|are\s+caused|caused)"
+_RX_TO_EXTENT = re.compile(r"(?:only\s+)?to\s+the\s+extent\s+(?:that\s+)?(?:[\w'’]+\s+){0,8}?(?:arises?|arising|results?|resulting|(?:have\s+been\s+|is\s+|are\s+|was\s+|were\s+)?caused)"
                            r"|only\s+(?:against|for|in\s+respect\s+of)\b|solely\s+(?:from|to\s+the\s+extent)|(?:으)?로\s*한정|에\s*한하여", re.I)
 
 #: 원인 표지 — (이름, 정규식 틀). {P} 자리에 당사자 이름 정규식이 들어간다.
@@ -151,6 +153,20 @@ _RX_DEFENCE_COST = re.compile(r"\bdefen[cs]e\b|\bdefend\b|legal\s+fees|attorney|
 _RX_CAP = re.compile(r"shall\s+(?:in\s+no\s+event|not)\s+exceed|in\s+no\s+event\s+exceed|maximum\s+(?:limit|amount|liability)|limited\s+to\s+(?:an?\s+)?(?:amount|EUR|USD|KRW|€|\$|\[)"
                      # '보상한다'·'손상한' 안의 '상한' 은 한도가 아니다(2026-11-03: 상대방 보상 의무를 상대방 책임한도로 읽음)
                      r"|cap(?:ped)?\s+at|aggregate\s+liability|total\s+liability|한도|(?<![보손])상한(?!다)|초과하지", re.I)
+#: 한도처럼 보이지만 한도가 아닌 문장 — 최소 가입금액("보상한도 [ ]원 이상"), 한도 배제("배상 한도를 적용하지 아니하며",
+#: "the limitation … shall not apply")(2026-12-04: 보험 가입 의무·한도 예외 신설을 상대방 책임한도 신설로 읽음)
+_RX_HANGUL = re.compile(r"[가-힣]")
+#: 국문 배상·면책 술어 어미 — 명사형("배상액", "배상·방어 비용", "배상책임의")과 구별한다.
+_RX_KO_PRED = re.compile(r"(?:하여야|한다|하며|하고|할\s*(?:의무|책임)|하기로|하여\s*준다|하지\s*(?:아니|않)|해야|하여\s*주)")
+_RX_NOT_CAP = re.compile(r"(?:보상|보험|가입)\s*한도[^.。;]{0,30}이상|한도[^.。;]{0,20}(?:적용하지\s*아니|적용되지\s*아니|적용하지\s*않|적용되지\s*않|적용을\s*받지)"
+                         # 보험 가입 의무의 보상한도("배상책임보험(보상한도 사고당 [ ]원)")는 최소 담보액이다
+                         r"|보험[^.。;]{0,40}보상\s*한도|보상\s*한도[^.。;]{0,40}보험"
+                         # 한도를 두지 않는다 — 무한 책임을 정한 문장
+                         r"|(?:상한|한도)(?:을|를)?\s*두지\s*(?:아니|않)|without\s+(?:any\s+)?(?:limit|cap)|\bunlimited\b|\bno\s+(?:cap|limit)\b"
+                         r"|limitations?\s+(?:of\s+liability\s+)?(?:\w+\s+){0,6}shall\s+not\s+apply|(?:cap|limit)\w*\s+(?:\w+\s+){0,4}(?:does|shall)\s+not\s+apply", re.I)
+#: 책임한도 문장에는 책임·배상 낱말이 있다 — 여신 한도("outstanding amount … shall not exceed the credit limit"), 차임 증액 상한
+#: ("차임의 [ ]%를 초과하지 못한다")은 책임한도가 아니다(2026-12-04 시뮬)
+_RX_LIAB_CTX = re.compile(r"배상|책임|손해|보상|면책|liab|damage|indemn|claim|loss", re.I)
 _RX_PER_CLAIM = re.compile(r"per\s+(?:claim|occurrence|event|incident|case)|each\s+(?:claim|occurrence|event)|any\s+(?:single|one)\s+(?:claim|occurrence|event)|건당|사고당|청구당", re.I)
 _RX_AGGREGATE = re.compile(r"in\s+the\s+aggregate|aggregate|in\s+total|cumulative|total\s+(?:liability|amount)|per\s+(?:contract\s+)?year|annual|during\s+the\s+term|누적|총액|연간|합계", re.I)
 _RX_INSURED_ONLY = re.compile(r"covered\s+by\s+(?:such|the|this)\s+insurance|(?:insurance|insured)\s+claims?\s+only|보험(?:으로|이)\s*(?:담보|보상)되는", re.I)
@@ -236,6 +252,17 @@ def parse_liability(path: str, text: str, parties: Parties) -> tuple[list[Liabil
     for s in sents:
         verb = _RX_INDEMNITY_VERB.search(s)
         cap = _RX_CAP.search(s)
+        if cap and (_RX_NOT_CAP.search(s) or not _RX_LIAB_CTX.search(s)):
+            cap = None
+        if verb and _RX_HANGUL.search(s):
+            # 국문은 술어(배상한다·배상하여야·책임을 진다)가 주체를 정한다 — "손해배상액", "도급인의 배상·방어 비용" 같은 명사형
+            # '배상' 을 동사로 잡으면 그 앞 당사자를 책임 주체로 읽는다(2026-12-04 시뮬: 수급인 배상 문장을 도급인 책임으로 읽음)
+            preds = [m for m in _RX_INDEMNITY_VERB.finditer(s) if _RX_KO_PRED.match(s, m.end()) or m.group(0).startswith("책임")]
+            if preds:
+                verb = preds[-1] if not _RX_NEG.search(s) else preds[0]
+            elif _RX_NOT_CAP.search(s):
+                # 술어 없이 한도 배제만 정한 문장("…에 대하여는 배상책임의 한도를 적용하지 않는다")은 책임 배분 문장이 아니다
+                verb = None
         if not verb and not cap:
             continue
         # 주체: 동사 앞 가장 가까운 당사자. "the customer is obliged to defend, indemnify ..." / "Customer shall not be liable".

@@ -158,6 +158,12 @@ def build_maps(clauses: list[Any] | None, clause_results: list[dict[str, Any]] |
             owners.setdefault(np, []).append(cr)
             continue
         tgt = _ws(_strip_markers(_s(ri.get("target_text"))))
+        if tgt and not (path in rev and tgt in rev[path]):
+            # 표시 경로("제8조 ①")가 원문 조항 경로("제8조 제1항")와 다르면 대상 문장이 든 원문 조항을 찾는다 — 못 찾으면
+            # 원문이 빈 '새 경로' 로 보아 교체 문구 전체를 신설로 읽었다(2026-12-04 시뮬: 기존 한도 교체를 한도 신설로 판정)
+            hit = [p for p, t in rev.items() if tgt in t]
+            if len(hit) == 1:
+                path = hit[0]
         if tgt and path in rev and tgt in rev[path]:
             if ri.get("edit_mode") == "delete" or ri.get("edit_type") == "delete":
                 rev[path] = _ws(rev[path].replace(tgt, "", 1))
@@ -214,13 +220,27 @@ def _gap(parties: Parties, side: str, n: int, stop: str = ".") -> str:
 
 #: 국문 연결어미에서 절을 나눈다 — "임차인은 … 조치를 취할 수 있으며, 이로 인한 비용은 임대인이 부담한다" 의 두 절은 주체가 다르다.
 #: 조건절("을이 … 출고하지 아니하는 경우, 갑은 … 취소할 수 있다")도 나눈다 — 조건절의 주어는 주절 권리의 주체가 아니다(2026-11-09).
-_RX_KO_CLAUSE = re.compile(r"(?<=[며고])\s*,\s*|(?<=으며)\s+|(?<=하며)\s+|(?<=하고)\s+|(?<=되며)\s+|(?<=경우)\s*,\s*|(?<=경우에는)\s*,?\s*")
+_RX_KO_CLAUSE = re.compile(r"(?<=[며고])\s*,\s*|(?<=으며)\s+|(?<=하며)\s+|(?<=하고)\s+|(?<=되며)\s+|(?<=경우)\s*,\s*|(?<=경우)\s+|(?<=경우에는)\s*,?\s*|(?<=때에는)\s*,?\s*|(?<=때)\s*,\s*")
 
 
 def _hit(rx: re.Pattern[str], sentence: str) -> bool:
     """문장 또는 그 국문 절 하나에서 맞으면 참 — 절을 넘어 다른 주체의 동사와 잇지 않는다."""
     parts = [c for c in _RX_KO_CLAUSE.split(sentence or "") if c.strip()]
-    return any(rx.search(c) for c in parts) if len(parts) > 1 else bool(rx.search(sentence or ""))
+    if len(parts) <= 1:
+        return bool(rx.search(sentence or ""))
+    # "갑은 을이 위반한 경우 해지할 수 있다" — 문장 머리의 주제어(…은/는)는 조건절 뒤 주절의 주어다. 주제어가 없는 뒤 절에 붙여 본다.
+    # 뒤 절에 새 주제어가 나오면("… 지속되면 매수인은 …") 그때부터 그 주제어가 주어다 — 가장 최근 주제어를 이어 쓴다.
+    m0 = re.match(r"\s*(\S{1,20}?(?:은|는))\s", parts[0])
+    topic = m0.group(1) if m0 else ""
+    for i, c in enumerate(parts):
+        if rx.search(c):
+            return True
+        own = re.findall(r"(\S{1,20}?(?:은|는))\s", c)
+        if i and topic and not own and rx.search(topic + " " + c):
+            return True
+        if own:
+            topic = own[-1]
+    return False
 
 
 def _rx_pay(parties: Parties, side: str) -> re.Pattern[str]:
@@ -231,6 +251,17 @@ def _rx_pay(parties: Parties, side: str) -> re.Pattern[str]:
                       # '부담' 은 비용·금액을 부담할 때만 지급이다 — "배상할 책임을 부담한다" 는 책임 문장(책임 분석이 본다)
                       rf"|{p}(?:은|는|이|가){g60}(?:비용|금액|대금|수수료|요금|위약금|사용료|로열티){_gap(parties, side, 20)}부담(?:하여야|한다|하기로)"
                       rf"|(?:비용|금액|대금|수수료|요금|위약금)(?:은|는|을|를)?{g30}{p}(?:이|가)\s*(?:이를\s*)?부담(?:하여야|한다|하기로)", re.I)
+
+
+_RX_CONSIDERATION = re.compile(r"[가-힣]{0,4}(?:료|대금|대가|수수료|용역비|공사비|임대료|차임|보수|위약금|지체상금|계약금|중도금|잔금|선급금)")
+
+
+def _same_consideration(a: str, b: str) -> bool:
+    """두 지급 문장이 같은 대가를 지급하는가 — 지급 대상 명사가 겹치면 참."""
+    stop = {"완료", "종료", "자료", "재료", "무료", "유료", "원료", "연료", "의료", "만료"}
+    na = {m.group(0) for m in _RX_CONSIDERATION.finditer(a or "")} - stop
+    nb = {m.group(0) for m in _RX_CONSIDERATION.finditer(b or "")} - stop
+    return bool(na & nb)
 
 
 def _rx_right(parties: Parties, side: str) -> re.Pattern[str]:
@@ -479,6 +510,8 @@ def effect_rows(original: dict[str, str], revised: dict[str, str], parties: Part
     def cand(code: str, p: str, msg: str, scenario: str = "", sentence: str = "") -> None:
         cands.append({"code": code, "paths": [p], "scenario": scenario, "message": msg, "sentence": sentence[:240]})
 
+    all_orig = "\n".join(str(v or "") for v in original.values())
+    all_pays = [x for x in sentences(all_orig) if _hit(_rx_pay(parties, "ours"), x)]
     for p in changed:
         o, r = original.get(p, ""), revised.get(p, "")
         removed, added = _sent_diff(o, r)
@@ -534,10 +567,20 @@ def effect_rows(original: dict[str, str], revised: dict[str, str], parties: Part
                 eff.append("상대방 지급 의무 삭제")
                 cand("THEIR_PAYMENT_DOWN", p, f"{p}: 상대방이 우리에게 지급하던 의무가 수정으로 사라짐 — '{s[:160]}'", sentence=s)
         o_pays = [x for x in sentences(o) if _hit(rx_p_o, x)]
+        # 지급 문장이 다른 항(경로)에 있을 수 있다("③ 갑은 구축대금 전액을 … 지급한다") — 계약 전체의 우리 지급 문장도 비교 대상이다
+        o_pays += [x for x in all_pays if x not in o_pays]
         for s in added:
+            if _hit(rx_p_o, s) and re.search(r"유보(?:금|한\s*금액|된\s*금액)|보류(?:한|된)\s*금액", s) \
+                    and any(re.search(r"유보|보류", x) and _hit(rx_r_o, x) for x in added):
+                # 같은 수정이 우리 유보권("잔금 일부를 유보할 수 있다")을 새로 만들고, 보증서 제출 시 그 유보금을 푼다 — 새 지급이 아니라
+                # 새로 얻은 권리의 해제 조건이다(2026-12-04 시뮬)
+                eff.append("우리 유보권 신설(해제 조건 포함)")
+                continue
             if _hit(rx_p_o, s):
                 prior = max(o_pays, key=lambda x: _containment(s, x), default="")
-                if prior and _containment(s, prior) >= 0.35:
+                # 같은 대가(모델료·대금 등)를 다시 쓴 문장(전액 일시불 → 분할 지급)은 기존 지급 문장의 수정이다 — "1. 계약금 …" 처럼
+                # 호로 쪼개져 포함률이 낮아도 지급 대상 명사가 같으면 수정으로 본다(2026-12-04 시뮬)
+                if prior and (_containment(s, prior) >= 0.35 or _same_consideration(s, prior)):
                     # 기존 지급 문장의 수정 — 상한이 빠지거나 금액이 커질 때만 불리하다
                     lost_cap = bool(re.search(r"not\s+exceed|in\s+no\s+event|maximum|up\s+to|한도|상한|초과하지", prior, re.I)) and \
                         not re.search(r"not\s+exceed|in\s+no\s+event|maximum|up\s+to|한도|상한|초과하지", s, re.I)
@@ -550,9 +593,19 @@ def effect_rows(original: dict[str, str], revised: dict[str, str], parties: Part
                     else:
                         eff.append("우리 지급 조건 변경(상한·금액 유지)")
                     continue
+                # 이미 계약에 있는 대가(운영·유지보수 대금 등)의 지급 시기·절차를 정하는 문장은 새 지급이 아니다 — 금액이 커지지 않으면 구체화다
+                n_new, n_all = _amounts(s), _amounts(all_orig)
+                if _same_consideration(s, all_orig) and not (n_new and n_all and max(n_new) > max(n_all)):
+                    eff.append("기존 대금의 지급 조건 구체화")
+                    continue
                 eff.append("우리 지급·비용 부담 추가")
                 cand("OUR_PAYMENT_UP", p, f"{p}: 수정으로 우리 지급·비용 부담 문장이 새로 생김 — '{s[:160]}'", sentence=s)
-            if _hit(rx_r_t, s) and re.search(r"terminat|suspend|withhold|set\s*off|offset|해지|중지|상계|보류|거절", s, re.I):
+            kind = re.search(r"terminat|suspend|withhold|set\s*off|offset|해지|중지|상계|보류|거절", s, re.I)
+            # 기존에 같은 종류의 상대방 권리가 있었고 수정이 그것을 다시 쓴 것이면 신설이 아니라 요건 강화(축소)다
+            # (2026-12-04: "1회 연체 시 즉시 해지" → "3기 연체 + 최고 후 해지" 를 상대방 해지권 신설로 읽음)
+            if kind and _hit(rx_r_t, s) and any(_hit(rx_r_t, x) and re.search(re.escape(kind.group(0)), x, re.I) for x in removed):
+                eff.append("상대방 해지·정지·상계 권리 요건 변경")
+            elif kind and _hit(rx_r_t, s):
                 eff.append("상대방 해지·정지·상계 권리 신설")
                 cand("THEIR_RIGHT_NEW", p, f"{p}: 수정으로 상대방에게 해지·정지·상계 등 권리가 새로 생김 — '{s[:160]}'", sentence=s)
             if _hit(rx_r_o, s):
@@ -600,6 +653,11 @@ def _lines(text: str) -> list[str]:
     return [_ws(x) for x in re.split(r"[\n\r]+|(?<=[.!?。])\s+", _s(text)) if _ws(x)]
 
 
+#: 법령 준수로 정당화되는 효과 — 우리 권리·면책·상대방 의무를 줄이는 쪽만. 우리 책임이 새로 생기는 것(책임 방향 역전)은 해당하지 않는다.
+_COMPLIANCE_CODES = {"OUR_RIGHT_REMOVED", "THEIR_RIGHT_NEW", "THEIR_CAP_NEW", "OUR_CAP_REMOVED", "THEIR_PAYMENT_DOWN",
+                     "OUR_PAYMENT_UP"}
+
+
 def find_ground(problem: dict[str, Any], owners: list[dict[str, Any]], *, request_text: str, answers_text: str,
                 agreements: list[dict[str, Any]], revised_text: str, parties: Parties) -> dict[str, str] | None:
     """불리한 효과의 근거. 없으면 None — '상호 공평'·'상대방 부담' 만 있는 문장은 근거가 아니다."""
@@ -608,6 +666,9 @@ def find_ground(problem: dict[str, Any], owners: list[dict[str, Any]], *, reques
         c = cr.get("concession") if isinstance(cr.get("concession"), dict) else None
         if c and _s(c.get("disadvantage")).strip() and _s(c.get("exchange")).strip():
             return {"kind": "협상 교환조건", "text": f"양보: {c['disadvantage']} / 교환: {c['exchange']}"}
+        if _s(cr.get("compliance_basis")).strip() and code in _COMPLIANCE_CODES:
+            # 우리에게 유리하지만 강행법규 위반·무효·제재 위험이 있는 조항을 좁힌 수정 — 근거 법령이 곧 근거다(2026-12-04)
+            return {"kind": "법령 준수", "text": _s(cr["compliance_basis"])[:300]}
     kw = _GROUND_KW.get(code)
     if not kw:
         return None

@@ -64,3 +64,35 @@ class DeliveryBlockFalsePositiveTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LocationLabelMismatchTest(unittest.TestCase):
+    """2026-12-07 매거진C 협업 계약: 위치 표기 "제2조 일정표 / 제6조 ②" 의 첫 조(제2조)만 보고, 고칠 문장이 실제로 있는
+    제6조 제2항과 다르다며 전달본을 막았다. 고칠 문장을 원문에서 찾았으면 그 조항으로 바로잡고 막지 않는다."""
+
+    def _brief(self, location: str):
+        from runtime.review.business_brief import STATUS_PENDING, build_business_brief
+
+        clauses = [{"display_path": "제2조", "article_number": "2", "text": "제2조(일정) 시안은 별도로 합의한다."},
+                   {"display_path": "제6조 제2항", "article_number": "6", "paragraph_number": "2",
+                    "text": "② 제작비는 A가 청구하면 B는 14일 이내에 지급한다."}]
+        cr = {"clause_id": "I-7", "finding_id": "I-7", "display_path": location, "risk_tier": "MEDIUM",
+              "issue_title": "제작비 청구 시점이 정해지지 않음", "has_rewrite_change": True,
+              "original_text": "제작비는 A가 청구하면 B는 14일 이내에 지급한다.",
+              "redline_instruction": {"edit_type": "replace", "edit_location": location,
+                                      "target_text": "제작비는 A가 청구하면 B는 14일 이내에 지급한다.",
+                                      "replacement_text": "제작비는 A가 최종 지면을 확정한 뒤 청구하면 B는 14일 이내에 지급한다."}}
+        brief = build_business_brief(clause_results=[cr], high_issues=[], medium_issues=[cr], clauses=clauses,
+                                     contract_text="\n".join(c["text"] for c in clauses))
+        return brief, STATUS_PENDING
+
+    def test_multi_article_label_is_not_a_block(self):
+        brief, pending = self._brief("제2조 일정표 / 제6조 ②")
+        self.assertFalse([it for it in brief.revisions + brief.checks if it.status == pending])
+        self.assertFalse(brief.delivery_blocked, brief.delivery_block_reasons)
+        self.assertTrue(any(e.location.startswith("제6조") for e in brief.appendix))
+
+    def test_wrong_article_label_is_relocated_not_blocked(self):
+        brief, pending = self._brief("제2조")
+        self.assertFalse(brief.delivery_blocked, brief.delivery_block_reasons)
+        self.assertTrue(any(e.location == "제6조 제2항" for e in brief.appendix))
