@@ -12,6 +12,7 @@ import zipfile
 from pathlib import Path
 
 from runtime.review.business_brief import (
+    HOLD_NOTE,
     STATUS_PENDING,
     brief_text,
     build_business_brief,
@@ -66,8 +67,10 @@ class BriefRulesTest(unittest.TestCase):
         # 2026-11-27 지시: 도구 상태(자동 적용 보류)는 결론을 바꾸지 않는다 — 결론은 계약 리스크로만 정하고,
         # 보류된 수정안이 있으면 전달본을 사업팀에 내보내지 않고 법무에게만 사유를 알린다.
         self.assertEqual(b.verdict, "조건부 진행 가능")
-        self.assertTrue(b.delivery_blocked)
-        self.assertTrue(any("기존 보호 문구" in r for r in b.delivery_block_reasons))
+        # 2026-12-07: 보류된 수정안 하나로 전달본 전체를 막지 않는다 — 그 쟁점의 문구만 거두고 법무에게 사유를 남긴다
+        self.assertFalse(b.delivery_blocked)
+        self.assertTrue(any("기존 보호 문구" in r for r in b.held_items))
+        self.assertIn(HOLD_NOTE, brief_text(b))
         self.assertNotIn("기존 보호 문구", brief_text(b))
 
     def test_undecided_amount_is_marked_not_invented(self) -> None:

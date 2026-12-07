@@ -8,7 +8,7 @@ import unittest
 
 from runtime.review.business_brief import AppendixEdit, BriefItem, BusinessBrief, RequestAnswer
 from runtime.review.delivery_docs import brief_delivery
-from runtime.review.output_quality_gate import apply_gate, contract_articles, is_genuine_blank, run_gate
+from runtime.review.output_quality_gate import REQUEST_HOLD_ANSWER, apply_gate, contract_articles, is_genuine_blank, run_gate
 
 CONTRACT = """용역 계약서
 
@@ -182,15 +182,15 @@ class ToolMessageTest(unittest.TestCase):
 
 
 class BlockingTest(unittest.TestCase):
-    def test_violation_blocks_delivery_and_reports_to_legal(self) -> None:
+    def test_violation_holds_only_that_request_and_reports_to_legal(self) -> None:
+        # 2026-12-07: 답 못 한 요청 하나로 전달본 전체를 막지 않는다 — 그 요청만 '법무 확인 뒤 따로' 로 바꾸고 법무에게 알린다
         b = _brief(requests=[RequestAnswer(index="1", request="표시광고법상 문제되는지 검토", answer="표시광고법.")])
         apply_gate(b, contract_text=CONTRACT, ours=["갑"], theirs=["을"])
-        self.assertTrue(b.delivery_blocked)
-        d = brief_delivery(b)
-        self.assertTrue(d["blocked"])
-        self.assertIn("출력 품질 게이트", d["message"])
-        self.assertTrue(any("질문 미답변" in r for r in d["reasons"]))
-        self.assertEqual(d["quality_gate"]["counts"]["질문 미답변"], 1)
+        self.assertFalse(b.delivery_blocked)
+        self.assertEqual(b.requests[0].answer, REQUEST_HOLD_ANSWER)
+        held = b.quality_gate["held"]
+        self.assertTrue(any(v["category"] == "질문 미답변" for v in held))
+        self.assertTrue(b.quality_gate["passed"])
 
     def test_clean_brief_not_blocked(self) -> None:
         b = _brief()

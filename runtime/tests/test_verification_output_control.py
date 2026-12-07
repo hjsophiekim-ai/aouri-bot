@@ -58,8 +58,9 @@ def test_failed_verification_restricts_every_output():
     # 법무에게만 미해결 사항을 알린다. 전달본 본문에는 도구 상태 문구를 싣지 않는다.
     assert not brief["verdict"].startswith(UNVERIFIED_MARK)
     assert brief["verification"]["failed"] and brief["verification"]["unresolved"]
-    assert brief["delivery_blocked"] and any("필수 검증 미해결" in r for r in brief["delivery_block_reasons"])
-    assert meta["business_brief_delivery"]["blocked"]
+    # 2026-12-07: 검증 못 넘은 쟁점의 문구만 거두고 전달본은 내보낸다
+    assert not brief["delivery_blocked"] and any("필수 검증 미해결" in r for r in brief["held_items"])
+    assert not meta["business_brief_delivery"]["blocked"] and meta["business_brief_delivery"]["held_items"]
     flat = " ".join(r[1] for _h, rows in meta["business_brief_sections"] for r in rows)
     assert UNVERIFIED_MARK not in flat and "⚠ 미해결" not in flat
     assert not vg.RX_INTERNAL.search(flat), vg.RX_INTERNAL.findall(flat)

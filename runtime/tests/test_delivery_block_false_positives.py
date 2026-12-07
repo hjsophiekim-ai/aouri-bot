@@ -96,3 +96,117 @@ class LocationLabelMismatchTest(unittest.TestCase):
         brief, pending = self._brief("제2조")
         self.assertFalse(brief.delivery_blocked, brief.delivery_block_reasons)
         self.assertTrue(any(e.location == "제6조 제2항" for e in brief.appendix))
+
+
+class GlossInsideQuoteTest(unittest.TestCase):
+    """2026-12-07 리뷰 매체 광고 계약: 쟁점 현재 문구의 원문 인용('전대로') 안에 법률용어 설명 괄호가 끼어들어
+    "[출력 품질 게이트] 원문에 없는 인용 — 쟁점 10: … '전대(빌린 공간을 다시 남에게 빌려주는 것)로'" 로 전달본이 보류됐다."""
+
+    CONTRACT = "제8조 ② 단 콘텐츠 게재를 전대로 광고주가 허락한 자료의 경우에는 예외로 한다."
+
+    def _item(self, current: str):
+        from runtime.review.business_brief import BriefItem
+
+        return BriefItem(no="쟁점 10", kind="revision", title="오탈자 정리", level="권장", clauses=["제8조 제2항"], current=current,
+                         problem="표기 오류", action="정리한다")
+
+    def test_gloss_not_inserted_inside_quote(self):
+        from runtime.review.business_brief import _gloss_apply
+
+        it = self._item("제8조 제2항은 '단 콘텐츠 게재를 전대로 광고주가 허락한' 이라고 적고 있다.")
+        _gloss_apply([], [it])
+        self.assertIn("'단 콘텐츠 게재를 전대로 광고주가 허락한'", it.current)
+
+    def test_gloss_outside_quote_still_added(self):
+        from runtime.review.business_brief import _gloss_apply
+
+        it = self._item("임차인은 전대할 수 없다.")
+        _gloss_apply([], [it])
+        self.assertIn("전대(빌린 공간을 다시 남에게 빌려주는 것)", it.current)
+
+    def test_gate_ignores_gloss_inside_quote(self):
+        from types import SimpleNamespace
+
+        from runtime.review.output_quality_gate import check_quotes
+
+        brief = SimpleNamespace(appendix=[], cards=[self._item(
+            "제8조 제2항의 ‘전대(빌린 공간을 다시 남에게 빌려주는 것)로’ 는 ‘전제로’ 의 오기다.")])
+        self.assertEqual(check_quotes(brief, self.CONTRACT), [])
+
+
+class PresentationIssuesNeverBlockTest(unittest.TestCase):
+    """설명 문장의 표기 문제(원문과 다른 인용·내부 코드 문구)는 고쳐서 내보내고, 수정 문구 자체의 결함만 보류한다(2026-12-07)."""
+
+    CONTRACT = "제8조 ② 단 콘텐츠 게재를 전대로 광고주가 허락한 자료의 경우에는 예외로 한다."
+
+    def _brief(self, current: str, appendix=None):
+        from runtime.review.business_brief import BriefItem
+
+        it = BriefItem(no="쟁점 1", kind="revision", title="오탈자 정리", level="권장", clauses=["제8조 제2항"],
+                       current=current, problem="표기 오류", action="정리한다")
+        from runtime.review.business_brief import BusinessBrief
+
+        return BusinessBrief(title="t", verdict="조건부 진행 가능", conclusion=["결론."], requests=[], revisions=[it],
+                             checks=[], general_checks=[], decisions=[], appendix=appendix or [], pending=[], cards=[it])
+
+    def test_misquote_in_explanation_is_unquoted_not_blocked(self):
+        from runtime.review.output_quality_gate import apply_gate
+
+        b = self._brief("원문은 ‘콘텐츠 게재를 지금 바로 전제 없이 허락한’ 이라고 적었다.")
+        res = apply_gate(b, contract_text=self.CONTRACT)
+        self.assertFalse(b.delivery_blocked, b.delivery_block_reasons)
+        self.assertNotIn("‘", b.cards[0].current)
+        self.assertTrue(res.repaired)
+
+    def test_internal_code_is_stripped_not_blocked(self):
+        from runtime.review.output_quality_gate import apply_gate
+
+        b = self._brief("현재 문구를 그대로 둔다. REVIEW_FAILED_FAKE_QUOTE")
+        apply_gate(b, contract_text=self.CONTRACT)
+        self.assertFalse(b.delivery_blocked, b.delivery_block_reasons)
+        from runtime.review.business_brief import brief_text
+
+        self.assertNotIn("REVIEW_FAILED", brief_text(b))
+
+    def test_bad_edit_holds_only_that_issue_not_whole_brief(self):
+        """수정 문구 자체의 결함(고칠 문장이 원문에 없음)도 그 쟁점의 문구만 거두고 전달본은 내보낸다(2026-12-07)."""
+        from runtime.review.business_brief import (HOLD_NOTE, AppendixEdit, BriefItem, BusinessBrief, STATUS_PENDING,
+                                                   brief_text)
+        from runtime.review.output_quality_gate import apply_gate
+
+        contract = ("제8조 (게재) ② 단 콘텐츠 게재를 전대로 광고주가 허락한 자료의 경우에는 예외로 한다.\n"
+                    "제9조 (대금) 대금은 월말에 지급한다.")
+        bad = BriefItem(no="쟁점 1", kind="revision", title="예외 정리", level="권장", clauses=["제8조 제2항"],
+                        current="설명.", problem="문제.", action="별첨 문구로 수정을 요청합니다.",
+                        recommendation="예외 범위를 서면 허락한 자료로 좁혀 달라고 요청합니다.")
+        good = BriefItem(no="쟁점 2", kind="revision", title="지급일", level="권장", clauses=["제9조"],
+                         current="설명.", problem="문제.", action="지급일을 정합니다.")
+        e1 = AppendixEdit(no="쟁점 1 수정 문구", item_no="쟁점 1", location="제8조 제2항", mode="문장 교체",
+                          current_text="계약서 어디에도 없는 문장을 바꾼다고 한다", new_text="바뀐 문장이다.")
+        e2 = AppendixEdit(no="쟁점 2 수정 문구", item_no="쟁점 2", location="제9조", mode="문장 교체",
+                          current_text="대금은 월말에 지급한다", new_text="대금은 다음 달 10일까지 지급한다.")
+        for e, it in ((e1, bad), (e2, good)):
+            setattr(e, "_item", it)
+            it.edits.append(e)
+        b = BusinessBrief(title="t", verdict="조건부 진행 가능", conclusion=["결론."], requests=[], revisions=[bad, good],
+                          checks=[], general_checks=[], decisions=[], appendix=[e1, e2], pending=[], cards=[bad, good])
+        apply_gate(b, contract_text=contract)
+        self.assertFalse(b.delivery_blocked, b.delivery_block_reasons)
+        self.assertEqual(bad.status, STATUS_PENDING)
+        self.assertEqual([e.no for e in b.appendix], ["쟁점 2 수정 문구"])   # 멀쩡한 쟁점의 문구는 그대로 나간다
+        t = brief_text(b)
+        self.assertIn(HOLD_NOTE, t)
+        self.assertNotIn("바뀐 문장이다", t)
+        self.assertIn("다음 달 10일", t)
+        self.assertNotIn("별첨 문구로", bad.action)   # 거둔 문구를 가리키는 조치 문장도 바꾼다
+        self.assertTrue(b.held_items and b.quality_gate["held"])
+
+    def test_unanswered_request_holds_only_that_answer(self):
+        from runtime.review.business_brief import RequestAnswer
+        from runtime.review.output_quality_gate import REQUEST_HOLD_ANSWER, apply_gate
+
+        b = self._brief("설명.")
+        b.requests = [RequestAnswer(index="1", request="제8조 지정 검토", answer="")]
+        apply_gate(b, contract_text=self.CONTRACT)
+        self.assertFalse(b.delivery_blocked, b.delivery_block_reasons)
+        self.assertEqual(b.requests[0].answer, REQUEST_HOLD_ANSWER)

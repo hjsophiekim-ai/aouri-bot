@@ -156,7 +156,10 @@ class BriefDeliveryTest(unittest.TestCase):
         bad = self._brief(crs, apply_report=[{"clause_id": "xb_a", "status": "not_found", "reason": "고칠 단락을 찾지 못함"}])
         self.assertEqual(ok.verdict, bad.verdict)
         self.assertFalse(ok.delivery_blocked)
-        self.assertTrue(bad.delivery_blocked and bad.delivery_block_reasons)
+        # 2026-12-07: 반영 실패한 쟁점의 문구만 거두고 전달본은 내보낸다 — 사유는 법무용 held_items 에
+        self.assertFalse(bad.delivery_blocked)
+        self.assertTrue(bad.held_items)
+        self.assertFalse(any(e.new_text for it in bad.cards if it.status for e in it.edits))
         for b in (ok, bad):
             t = brief_text(b)
             self.assertFalse(RX_TOOL_STATUS.search(t), RX_TOOL_STATUS.findall(t))

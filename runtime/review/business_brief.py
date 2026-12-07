@@ -121,6 +121,8 @@ class BusinessBrief:
     #: 사업팀에 내보내면 안 되는 상태(변경추적본 반영 실패·검증 미해결) — 사유는 법무에게만(전달본 본문에 싣지 않는다)
     delivery_blocked: bool = False
     delivery_block_reasons: list[str] = field(default_factory=list)
+    #: 항목 단위 보류(2026-12-07) — 수정 문구만 거두고 전달본은 내보낸 쟁점과 그 사유. 법무 화면용(본문에는 안내 한 줄만).
+    held_items: list[str] = field(default_factory=list)
     #: 출력 직전 품질 게이트 결과(output_quality_gate) — 검사 항목·위반 수·위반 내용. 법무·평가용(전달본 본문에 싣지 않는다).
     quality_gate: dict[str, Any] = field(default_factory=dict)
 
@@ -1049,17 +1051,8 @@ def build_business_brief(
         parts.append(f"요청 가운데 {len(open_req)}건은 계약 문언만으로 답을 확정하지 못했습니다.")
     concl = [" ".join(parts)]
     vsum = verification_summary(verification)
-    # 전달 보류 사유 — 법무에게만(전달본 본문에는 싣지 않는다)
-    block: list[str] = []
-    for it in revisions + checks:
-        if it.status == STATUS_PENDING:
-            block.append(f"{it.title}({', '.join(c for c in it.clauses if c)}): {it.status_reason}")
-    for e in appendix:
-        if e.applied and e.applied != "applied":
-            block.append(f"{e.location}: 변경추적본 미반영 — {e.applied}")
-    if vsum.get("failed"):
-        block += [f"필수 검증 미해결 [{u.get('category')}] {u.get('paths')}: {u.get('detail')}" for u in vsum.get("unresolved") or []]
-
+    # 수정 문구 하나가 확인되지 않았다고 검토의견서 전체를 막지 않는다(2026-12-07, 요구사항 v10) — 그 쟁점의 문구만 거두고
+    # (hold_item) 나머지는 그대로 내보낸다. 사유는 법무에게만(held_items).
     _gloss_apply([], cards, decisions)
     keep_count = sum(1 for cr in clause_results or [] if isinstance(cr, dict) and cr.get("keep_as_is")
                      and not cr.get("dedup_suppressed"))
@@ -1073,11 +1066,29 @@ def build_business_brief(
         agreements=list((deal_scenarios or {}).get("agreements") or []),
         scenarios=scenario_lines(deal_scenarios),
         verification=vsum,
-        delivery_blocked=bool(block),
-        delivery_block_reasons=list(dict.fromkeys(block)),
     )
-    # 출력 직전 품질 게이트(2026-12-02) — 질문 미답변·원문에 없는 인용·가짜 공란·조항 참조 오류·수정 방향 위반·도구 메시지 노출
-    # 가운데 하나라도 걸리면 사업팀에 내보내지 않고 법무에게 넘긴다. 고치지 않는다 — 고치는 일은 앞 단계와 법무의 몫이다.
+    for it in revisions + checks:
+        if it.status == STATUS_PENDING:
+            hold_item(brief, it, it.status_reason)
+    for e in list(brief.appendix):
+        if e.applied and e.applied != "applied":
+            owner = getattr(e, "_item", None)
+            if owner is not None:
+                hold_item(brief, owner, f"변경추적본 미반영 — {e.applied}")
+    if vsum.get("failed"):
+        for u in vsum.get("unresolved") or []:
+            reason = f"필수 검증 미해결 [{u.get('category')}] {u.get('detail')}"
+            hit = items_at(brief, _s(u.get("paths")))
+            for it in hit:
+                hold_item(brief, it, reason)
+            if not hit:
+                # 어느 쟁점에도 묶이지 않는 검증 미해결(예: 우리 당사자 미확정)은 계약 전체의 수정 방향을 믿을 수 없다는 뜻 —
+                # 수정 문구가 있는 쟁점 모두의 문구를 거두고, 분석(현재·위험·조치)은 그대로 내보낸다.
+                for it in [x for x in brief.cards if x.edits or any(getattr(e, "_item", None) is x for e in brief.appendix)]:
+                    hold_item(brief, it, reason)
+                brief.held_items.append(f"(계약 전체) {reason}")
+    # 출력 직전 품질 게이트(2026-12-02) — 질문 미답변·원문에 없는 인용·가짜 공란·조항 참조 오류·수정 방향 위반·도구 메시지 노출.
+    # 실질 결함만 보류하고, 설명 문장의 표기 문제는 고쳐서 내보낸다(2026-12-07, 요구사항 v10·v11).
     from runtime.review.output_quality_gate import apply_gate
 
     apply_gate(brief, contract_text=_s(contract_text), clauses=clauses, ours=our_labels, theirs=their_labels)
@@ -1256,6 +1267,9 @@ def scenario_lines(res: dict[str, Any] | None) -> list[dict[str, Any]]:
     return out
 
 
+_RX_QUOTE_SPAN = re.compile(r"[“\"「『‘'][^“”\"「」『』‘’']*[”\"」』’']")
+
+
 def _gloss_apply(concl: list[str], *groups: list[BriefItem]) -> None:
     """법률용어는 전달본에 처음 나오는 곳에 한 번만 쉬운 말을 붙인다."""
     done: set[str] = set()
@@ -1264,7 +1278,14 @@ def _gloss_apply(concl: list[str], *groups: list[BriefItem]) -> None:
         for term, plain in _GLOSSARY:
             if term in done or term not in s:
                 continue
-            i = s.find(term)
+            # 따옴표 안(계약서 원문 인용)에는 설명을 끼워 넣지 않는다 — 인용이 원문과 달라져 품질 게이트가 "원문에 없는 인용" 으로
+            # 전달본을 막았다(2026-12-07, '전대로' 인용에 "(빌린 공간을 …)" 가 들어감). 더 긴 낱말의 일부("완전대체")도 건너뛴다.
+            quoted = [(m.start(), m.end()) for m in _RX_QUOTE_SPAN.finditer(s)]
+            i = next((m.start() for m in re.finditer(re.escape(term), s)
+                      if not any(a <= m.start() < b for a, b in quoted)
+                      and not (m.start() > 0 and re.match(r"[가-힣]", s[m.start() - 1]))), -1)
+            if i < 0:
+                continue
             j = i + len(term)
             # 낱말 끝(조사 앞)까지 — "근저당권은" 의 "근저당권" 뒤에 붙인다.
             m = re.match(r"[권인자]?", s[j:])
@@ -1284,6 +1305,57 @@ def _gloss_apply(concl: list[str], *groups: list[BriefItem]) -> None:
 
 
 # ── 렌더링용 줄 ──────────────────────────────────────────────────────────────
+
+# ── 항목 단위 보류(2026-12-07) ─────────────────────────────────────────────
+#
+# 수정 문구 하나가 변경추적본에 안 들어갔거나·필수 검증을 못 넘었거나·품질 게이트에 걸렸다고 검토의견서 전체를 내보내지 않으면,
+# 나머지 쟁점(대부분 멀쩡한)까지 사업팀이 받지 못한다. 문제가 된 쟁점의 수정 문구만 거두고("법무 확인 뒤 따로 드림") 나머지는
+# 그대로 내보낸다 — 확인 안 된 문구는 사업팀에 나가지 않으므로 "실패한 채로 나가지 않는다" 는 원칙도 지킨다.
+
+#: 보류한 쟁점에 싣는 안내 — 도구 상태 문구(delivery_docs.RX_TOOL_STATUS)와 겹치지 않는 사업팀용 문장.
+HOLD_NOTE = "수정 문구: 법무가 문구를 마저 확인한 뒤 따로 드립니다. 그 전까지는 위 조치 방향으로 협의하십시오."
+
+
+def hold_item(brief: BusinessBrief, item: BriefItem, reason: str) -> None:
+    """한 쟁점만 보류한다 — 그 쟁점의 수정 문구를 본문·별첨에서 거두고, 사유는 법무용 held_items 에 남긴다."""
+    reason = _s(reason).strip().rstrip(".")
+    item.status = STATUS_PENDING
+    if reason and reason not in item.status_reason:
+        item.status_reason = "; ".join(x for x in (item.status_reason if item.status_reason != reason else "", reason) if x)
+    item.impact = item.impact or "확인 전까지 현재 문구가 유지됩니다."
+    mine = {id(e) for e in item.edits} | {id(e) for e in brief.appendix if getattr(e, "_item", None) is item}
+    if mine or item.kind == KIND_REVISION:
+        setattr(item, "_wording_held", True)
+    brief.appendix = [e for e in brief.appendix if id(e) not in mine]
+    item.edits = []
+    item.undecided = []
+    item.appendix = ""
+    if getattr(item, "_wording_held", False) and re.search(r"별첨\s*(?:의\s*)?(?:수정\s*)?문구", item.action):
+        # 거둔 별첨 문구를 가리키는 조치 문장은 그대로 두면 없는 문구를 찾게 된다 — 요구 내용(권고안)으로 바꾼다
+        item.action = _end(_s(item.recommendation)) or "이 조항의 수정을 요청합니다."
+    line = f"{item.no} {item.title}: {reason}".strip()
+    if line not in brief.held_items:
+        brief.held_items.append(line)
+
+
+def items_at(brief: BusinessBrief, where: str) -> list[BriefItem]:
+    """게이트·검증이 가리킨 위치(쟁점 번호·'쟁점 N 수정 문구'·조항 경로)에 해당하는 쟁점들."""
+    where = _s(where)
+    m = re.match(r"\s*(쟁점\s*\d+)", where)
+    if m:
+        key = re.sub(r"\s+", " ", m.group(1))
+        return [it for it in brief.cards if it.no == key]
+    arts = {re.sub(r"\s+", "", a) for a in re.findall(r"제\s*\d+\s*조(?:\s*의\s*\d+)?", where)}
+    if not arts:
+        return [it for it in brief.cards if any(c and c in where for c in it.clauses)]
+    return [it for it in brief.cards
+            if arts & {re.sub(r"\s+", "", a) for c in it.clauses for a in re.findall(r"제\s*\d+\s*조(?:\s*의\s*\d+)?", _s(c))}]
+
+
+def _hold_line(rows: list[tuple[str, str]], it: BriefItem) -> None:
+    if it.status == STATUS_PENDING and getattr(it, "_wording_held", False):
+        rows.append(("m", HOLD_NOTE))
+
 
 def brief_sections(b: BusinessBrief) -> list[tuple[str, list[tuple[str, str]]]]:
     """(절 제목, [(스타일, 문장)]) — 화면·DOCX·PDF 가 같은 줄을 쓴다.
@@ -1320,6 +1392,7 @@ def brief_sections(b: BusinessBrief) -> list[tuple[str, list[tuple[str, str]]]]:
             s2.append(("p", f"위험: {_two(it.problem, 1)}"))
         s2.append(("k", f"정할 것: {_two(it.action, 1)}"))
         _change_block(s2, it)
+        _hold_line(s2, it)
     for d in b.decisions:
         if d.level == "결정됨" or getattr(d, "_owner", None) is not None or d in b.cards:
             continue
@@ -1346,6 +1419,7 @@ def brief_sections(b: BusinessBrief) -> list[tuple[str, list[tuple[str, str]]]]:
             # 협상 양보안 — 상대방이 1안을 거절할 때 받아들일 최소선(2026-12-07, 협상 가능한 의견)
             s3.append(("m", f"양보안(상대가 거절하면): {_two(it.fallback, 1)}"))
         _change_block(s3, it)
+        _hold_line(s3, it)
     if not s3:
         s3.append(("p", "그 밖에 고칠 조항은 없습니다."))
     out.append(("3. 쟁점별 요약 (위험도순)", s3))
@@ -1365,7 +1439,11 @@ def brief_sections(b: BusinessBrief) -> list[tuple[str, list[tuple[str, str]]]]:
         s4.append(("p", "위 필수 확정 사항 외에 계약 전에 따로 확인할 사항이 없습니다."))
     out.append(("4. 계약 전 확인사항", s4))
 
-    out.append(("5. 파일 안내", [("m", "함께 받는 파일: 계약서 변경추적본·클린본(국·영 수정 문구 반영). 상세 근거는 법무 내부 분석본에 있습니다.")]))
+    s5 = [("m", "함께 받는 파일: 계약서 변경추적본·클린본(국·영 수정 문구 반영). 상세 근거는 법무 내부 분석본에 있습니다.")]
+    held = [it.no for it in b.cards if it.status == STATUS_PENDING and getattr(it, "_wording_held", False)]
+    if held:
+        s5.append(("m", f"{', '.join(held)}의 수정 문구는 법무가 확인한 뒤 확정합니다 — 변경추적본에 같은 부분이 있어도 그때까지는 초안입니다."))
+    out.append(("5. 파일 안내", s5))
     return out
 
 

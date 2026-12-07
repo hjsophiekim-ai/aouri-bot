@@ -7,8 +7,9 @@
   · 표지 제목 "[○○ ○○]" 을 공란으로 본 "체결 전 필수 확정 사항"
   · 존재하지 않는 조항 번호("제5조의2" → "제5조")
 
-이 게이트는 **고치지 않는다.** 아래 여섯 가지 중 하나라도 걸리면 전달본을 사업팀에 내보내지 않고(delivery_blocked)
-법무에게 사유를 넘긴다. 판정은 계약 유형·회사명·특정 문구와 무관한 구조 규칙으로만 한다.
+아래 여섯 가지를 검사한다. **실질 결함(1·4·5, 2 가운데 수정 문구의 '현재 문구')만** 전달본을 보류하고(delivery_blocked)
+법무에게 사유를 넘긴다. 설명 문장의 표기 문제(2 가운데 쟁점 설명 속 인용·3·6)는 고쳐서 내보내고 고친 내용을 법무 참고로
+남긴다 — 오타 하나로 검토의견서 전체가 나가지 않던 장애(2026-12-07, 요구사항 v10·v11). 판정은 계약 유형·회사명·특정 문구와 무관한 구조 규칙으로만 한다.
 
   1. 질문 미답변      — 요청에 대한 답이 비었거나, 요청을 되풀이하거나, 문장이 아닌 낱말(법률명 등)뿐이거나, '미반영'
   2. 원문에 없는 인용 — 현재 문구·따옴표로 인용한 원문이 계약 본문에 없음
@@ -47,6 +48,8 @@ class Violation:
 class GateResult:
     violations: list[Violation] = field(default_factory=list)
     checked: list[str] = field(default_factory=list)   # 실제로 돈 검사(입력이 없어 건너뛴 검사는 빠진다)
+    repaired: list[Violation] = field(default_factory=list)   # 표기 문제라 자동으로 바로잡고 보류하지 않은 것(법무 참고용)
+    held: list[Violation] = field(default_factory=list)       # 그 쟁점·요청만 보류하고 전달본은 내보낸 실질 결함(법무 확인용)
 
     @property
     def passed(self) -> bool:
@@ -60,7 +63,9 @@ class GateResult:
 
     def to_dict(self) -> dict[str, Any]:
         return {"passed": self.passed, "checked": list(self.checked), "counts": self.counts(),
-                "violations": [asdict(v) for v in self.violations]}
+                "violations": [asdict(v) for v in self.violations],
+                "repaired": [asdict(v) for v in self.repaired],
+                "held": [asdict(v) for v in self.held]}
 
 
 def _s(v: Any) -> str:
@@ -144,6 +149,16 @@ _NEW_TEXT_MODES = {"항 신설", "선택 시 추가", "조 신설"}
 _RX_QUOTED = re.compile(r"[“\"「『‘]([^“”\"「」『』‘’]{12,400})[”\"」』’]")
 
 
+def _strip_glosses(q: str) -> str:
+    """전달본이 법률용어 뒤에 붙인 쉬운 말 괄호("전대(빌린 공간을 …)")는 원문 대조에서 뺀다 — 인용 자체는 원문 그대로다.
+    설명이 인용 안에 들어가도 표기 문제일 뿐 지어낸 인용이 아니다(요구사항 v10: 표기 문제로 전달본을 막지 않는다)."""
+    from runtime.review.business_brief import _GLOSSARY
+
+    for _term, plain in _GLOSSARY:
+        q = q.replace(f"({plain})", "")
+    return q
+
+
 def check_quotes(brief: Any, contract_text: str) -> list[Violation]:
     src = source_key(contract_text)
     out: list[Violation] = []
@@ -157,7 +172,7 @@ def check_quotes(brief: Any, contract_text: str) -> list[Violation]:
                                  f"'현재 문구'가 계약 본문에 없음 — '{cur[:60]}'"))
     for it in getattr(brief, "cards", []) or []:
         for m in _RX_QUOTED.finditer(_s(getattr(it, "current", ""))):
-            q = m.group(1)
+            q = _strip_glosses(m.group(1))
             if not (re.search(r"[가-힣]", q) or len(q.split()) >= 3):
                 continue
             # 설명 문장 안의 인용은 줄여 쓸 수 있다 — 원문에 없는 낱말이 섞였을 때만 지어낸 인용으로 본다.
@@ -402,11 +417,151 @@ def run_gate(brief: Any, *, contract_text: str, clauses: list[Any] | None = None
     return res
 
 
+# ── 표기 문제 자동 정정(2026-12-07) ─────────────────────────────────────────
+#
+# 오타 하나·설명 괄호 하나 때문에 검토의견서 전체가 나가지 않는 일이 반복됐다(요구사항 v10·v11). 전달본의 "설명 문장" 에서
+# 생긴 표기 문제는 고쳐서 내보내고, 무엇을 고쳤는지 법무 참고용으로 남긴다. 보류는 계약서 수정 자체가 틀렸거나(수정 방향
+# 위반·없는 조항 참조·고칠 문장이 원문에 없음) 요청에 답하지 못한 경우에만 한다.
+
+_REPAIR_TEXT_FIELDS = ("current", "problem", "action", "title", "fallback", "recommendation", "existing", "limits", "loss")
+
+
+def _items(brief: Any) -> list[Any]:
+    cards = list(getattr(brief, "cards", []) or [])
+    return cards + [d for d in getattr(brief, "decisions", []) or [] if d not in cards]
+
+
+def _unquote_misquotes(brief: Any, contract_text: str) -> list[Violation]:
+    """쟁점 설명에서 원문과 다른 따옴표 인용 — 따옴표만 걷어 내 '원문 그대로' 라고 내세우지 않게 한다(내용은 그대로 둔다)."""
+    src = source_key(contract_text)
+    fixed: list[Violation] = []
+    for it in getattr(brief, "cards", []) or []:
+        cur = _s(getattr(it, "current", ""))
+
+        def repl(m: "re.Match[str]") -> str:
+            q = _strip_glosses(m.group(1))
+            if not (re.search(r"[가-힣]", q) or len(q.split()) >= 3):
+                return m.group(0)
+            if _in_source(q, src) or _tokens_in_source(q, contract_text):
+                return m.group(0)
+            fixed.append(Violation("원문에 없는 인용", _s(getattr(it, "no", "")) or _s(getattr(it, "title", "")),
+                                   f"설명 문장의 인용 부호를 걷어 냄 — '{m.group(1)[:60]}'"))
+            return m.group(1)
+
+        new = _RX_QUOTED.sub(repl, cur)
+        if new != cur:
+            it.current = new
+    return fixed
+
+
+def _strip_tool_messages(brief: Any) -> list[Violation]:
+    """내부 코드·도구 상태 문구를 본문에서 지운다."""
+    from runtime.review.delivery_docs import RX_TOOL_STATUS
+    from runtime.review.verification_gate import RX_INTERNAL
+
+    hits: list[str] = []
+
+    def clean(t: str) -> str:
+        for rx in (RX_TOOL_STATUS, RX_INTERNAL, _RX_CODE_IDS):
+            hits.extend(m.group(0) for m in rx.finditer(t))
+            t = rx.sub("", t)
+        return re.sub(r"\s{2,}", " ", t).strip()
+
+    for it in _items(brief):
+        for f in _REPAIR_TEXT_FIELDS:
+            v = getattr(it, f, None)
+            if isinstance(v, str) and v:
+                setattr(it, f, clean(v))
+    if isinstance(getattr(brief, "conclusion", None), list):
+        brief.conclusion = [clean(_s(c)) for c in brief.conclusion]
+    for r in getattr(brief, "requests", []) or []:
+        if isinstance(getattr(r, "answer", None), str):
+            r.answer = clean(r.answer)
+    hits = list(dict.fromkeys(hits))
+    return [Violation("도구 메시지 노출", "전달본 본문", "지움 — " + ", ".join(hits[:8]))] if hits else []
+
+
+def _is_presentation(v: Violation) -> bool:
+    """전달본 설명 문장의 표기 문제인지 — 보류하지 않고 고치거나 법무 참고로만 남긴다."""
+    if v.category in ("도구 메시지 노출", "가짜 공란"):
+        return True
+    # 쟁점 설명 속 인용은 표기 문제다. 수정 문구의 '현재 문구'(바꿔 넣을 원문)가 원문에 없는 것은 실질 결함이다.
+    return v.category == "원문에 없는 인용" and v.detail.startswith("따옴표로 인용한")
+
+
+#: 답을 확정하지 못한 요청에 싣는 답 — 사업팀용 문장(도구 상태 문구 아님).
+REQUEST_HOLD_ANSWER = "이 요청은 법무가 답을 확인한 뒤 따로 알려 드립니다. 그 전에는 이 부분을 확정하지 마십시오."
+
+
+def _hold_violations(brief: Any, violations: list[Violation]) -> list[Violation]:
+    """결함을 그 쟁점·요청에 묶어 보류한다. 묶은 것만 돌려준다."""
+    from runtime.review.business_brief import hold_item, items_at
+
+    held: list[Violation] = []
+    for v in violations:
+        m = re.match(r"요청\s*(\d+)", v.where)
+        if m:
+            for r in getattr(brief, "requests", []) or []:
+                if _s(getattr(r, "index", "")) == m.group(1):
+                    r.answer, r.status, r.items = REQUEST_HOLD_ANSWER, "확인 필요", []
+                    r.status_reason = (v.category + " — " + v.detail)[:160]
+                    held.append(v)
+            continue
+        hit = items_at(brief, v.where) if hasattr(brief, "cards") else []
+        if not hit:
+            # 위치가 쟁점 번호가 아니면(조항 경로) 그 위치의 수정 문구를 가진 쟁점으로
+            hit = [getattr(e, "_item") for e in getattr(brief, "appendix", []) or []
+                   if getattr(e, "_item", None) is not None and v.where and v.where in (_s(e.location), _s(e.no))]
+        for it in hit:
+            hold_item(brief, it, f"{v.category} — {v.detail}")
+            if v.category == "조항 참조 오류":
+                # 설명 문장의 없는 조항 번호도 사업팀에 그대로 나가지 않게 지운다
+                bad = re.search(r"'([^']+)'", v.detail)
+                if bad:
+                    for f in ("title", "current", "problem", "action", "fallback"):
+                        t = _s(getattr(it, f, ""))
+                        if bad.group(1) in t:
+                            setattr(it, f, re.sub(r"\s{2,}", " ", t.replace(bad.group(1), "해당 조항")))
+        if hit:
+            held.append(v)
+    return held
+
+
 def apply_gate(brief: Any, **kw: Any) -> GateResult:
-    """게이트를 돌려 결과를 전달본에 붙이고, 위반이 있으면 사업팀 전달을 보류한다(사유는 법무에게만)."""
+    """게이트를 돌려 결과를 전달본에 붙인다. 표기 문제(설명 문장 속 인용·도구 문구·공란 표현)는 고쳐서 내보내고,
+    실질 결함만 사업팀 전달을 보류한다(사유는 법무에게만)."""
     res = run_gate(brief, **kw)
+    if any(_is_presentation(v) for v in res.violations):
+        repaired: list[Violation] = []
+        if any(v.category == "원문에 없는 인용" for v in res.violations):
+            repaired += _unquote_misquotes(brief, _s(kw.get("contract_text")))
+        if any(v.category == "도구 메시지 노출" for v in res.violations):
+            repaired += _strip_tool_messages(brief)
+        # 공란 표현 오판은 고칠 문장이 정해져 있지 않다 — 내보내되 법무 참고로 남긴다
+        repaired += [v for v in res.violations if v.category == "가짜 공란"]
+        checked = res.checked
+        res = run_gate(brief, **kw)
+        res.checked = checked
+        res.repaired = repaired
+        # 고친 뒤에도 남은 표기 문제는 법무 참고로만 — 표기 문제로 전달본 전체를 막지 않는다
+        res.repaired += [v for v in res.violations if _is_presentation(v)]
+        res.violations = [v for v in res.violations if not _is_presentation(v)]
+    if res.violations:
+        # 실질 결함도 그 쟁점·그 요청만 보류한다(2026-12-07) — 문제 된 수정 문구는 거두고 나머지는 내보낸다.
+        held = _hold_violations(brief, res.violations)
+        if held:
+            checked, repaired = res.checked, res.repaired
+            res = run_gate(brief, **kw)
+            res.checked, res.repaired = checked, repaired
+            res.repaired += [v for v in res.violations if _is_presentation(v)]
+            res.violations = [v for v in res.violations if not _is_presentation(v)]
+            # 이미 문구를 거둔 쟁점에 남은 지적(쟁점 제목·조항 칸의 번호 등)은 그 쟁점의 보류로 충분하다
+            again = _hold_violations(brief, res.violations)
+            res.violations = [v for v in res.violations if v not in again]
+            res.held = held + again
     brief.quality_gate = res.to_dict()
     if res.violations:
+        # 어느 쟁점·요청에도 묶이지 않는 결함만 남는다 — 이때만 전체를 보류한다(최후 수단).
         brief.delivery_blocked = True
         brief.delivery_block_reasons = list(dict.fromkeys(list(brief.delivery_block_reasons or [])
                                                           + [v.line() for v in res.violations]))

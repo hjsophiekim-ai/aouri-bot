@@ -275,8 +275,12 @@ def brief_delivery(brief: Any) -> dict[str, Any]:
                if gate_hit else
                "사업팀 전달본 보류 — 수정안 일부가 변경추적본에 반영되지 않았거나 필수 검증이 남았습니다. "
                "법무가 확인·재생성한 뒤 전달하십시오.")
+    held = list(getattr(brief, "held_items", []) or [])
+    if held and not reasons:
+        # 항목 단위 보류(2026-12-07): 전달본은 나가고, 아래 쟁점의 수정 문구만 법무 확인을 기다린다
+        msg = f"사업팀 전달본은 나갔습니다 — 쟁점 {len(held)}건의 수정 문구만 법무 확인 후 따로 전달합니다(사유 목록 참고)."
     return {"blocked": bool(getattr(brief, "delivery_blocked", False)), "reasons": reasons, "message": msg,
-            "quality_gate": qg}
+            "held_items": held, "quality_gate": qg}
 
 
 def flow_sections(deal_flow: dict[str, Any] | None) -> list[list[Any]]:
@@ -315,7 +319,9 @@ def output_consistency(*, meta: dict[str, Any], clause_results: list[dict[str, A
         bv = brief.verification or {}
         add("검토의견서 검증 상태 = 앱", bv.get("status") == vgm.get("status") and bv.get("version") == vgm.get("version"))
         # 2026-11-27: 검증 미통과는 결론(계약 리스크 판단)을 바꾸지 않고 전달본을 보류한다 — 사업팀에 나가지 않으면 된다
-        add("미통과면 전달본 보류", (not failed) or bool(getattr(brief, "delivery_blocked", False)), brief.verdict)
+        # 2026-12-07: 전체 보류 대신 검증 못 넘은 쟁점의 수정 문구만 거둔다(held_items) — 어느 쪽이든 미검증 문구는 안 나간다
+        add("미통과면 전달본 보류", (not failed) or bool(getattr(brief, "delivery_blocked", False))
+            or bool(getattr(brief, "held_items", None)), brief.verdict)
         from runtime.review.business_brief import brief_text
 
         txt = brief_text(brief)
