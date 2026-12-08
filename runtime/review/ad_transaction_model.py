@@ -165,6 +165,37 @@ _RX_USER_PRODUCTION = _rx(
 )
 
 
+#: 광고가 **아닌** 계약 종류(계약서 제목·사용자가 고른 계약유형에서 읽는다).
+#:
+#: 2026-12-08 실측(임대차계약서 + 브랜드 공간 임차 설명): 임대차 조항의 "간판, 광고물 등의 설치 금지" 가
+#: 광고 거래 어휘(광고물)로, "공급중단·영업을 중단" 이 매체 운영 어휘(중단)로 세어졌고, 담당자 설명의
+#: "건물 노출도"·"돔엘리베이터" 가 매체 집행 신호로 읽혀 집행형(확신)이 됐다. 사전질문 11개가 전부
+#: 광고기간·송출·매체사 질문으로 바뀌었다. 계약서가 스스로 "임대차계약서" 라고 하고 담당자도 그 유형을
+#: 골랐으면 광고 어휘는 그 계약의 부수 조항일 뿐이다.
+_RX_NON_AD_KIND = _rx(
+    r"임대차|전대차|임차|매매|물품\s*공급|공급|구매|도급|공사|고용|근로|비밀\s*유지|대출|소비대차|보증|가맹|대리점"
+    r"|양수도|주식|투자|lease|rental|tenancy|supply|purchase|sale|construction|employment|nda|non[-_ ]?disclosure"
+    r"|loan|franchise|distribution|dealer"
+)
+#: 광고 거래를 가리키는 계약 종류 — 제목·유형에 이것이 있으면 위 게이트를 쓰지 않는다.
+_RX_AD_KIND = _rx(
+    r"광고|홍보|협찬|마케팅|프로모션|콘텐츠|컨텐츠|매체|캠페인|인플루언서|브랜디드|advertis|media|marketing|promotion"
+    r"|sponsor|content"
+)
+_RX_DOC_TITLE = re.compile(r"[가-힣A-Za-z·\s]{0,20}계약서|[A-Za-z ]{0,40}(?:AGREEMENT|CONTRACT)", re.IGNORECASE)
+
+
+def _non_ad_document_kind(body: str, contract_type_label: str, contract_type_code: str) -> str:
+    """계약서 제목·계약유형이 광고가 아닌 계약 종류면 그 이름을, 아니면 "" 를 돌려준다."""
+    head = re.sub(r"\[페이지\s*\d+\]", " ", str(body or "")[:800])
+    m = _RX_DOC_TITLE.search(head)
+    title = re.sub(r"\s+", "", m.group(0)) if m else ""
+    names = [x for x in (title, str(contract_type_label or ""), str(contract_type_code or "")) if x.strip()]
+    if any(_RX_AD_KIND.search(x) for x in names):
+        return ""
+    return next((x for x in names if _RX_NON_AD_KIND.search(x)), "")
+
+
 @dataclass
 class AdTransactionModel:
     """광고계약 거래구조 판정 하나."""
@@ -228,19 +259,28 @@ def classify_ad_transaction_model(
     contract_text: str,
     user_description: str = "",
     contract_type_code: str = "",
+    contract_type_label: str = "",
 ) -> AdTransactionModel:
     """광고계약의 거래구조를 가른다.
 
     광고 거래가 아니면 `AD_NOT_ADVERTISING` 을 돌려주고 이후 게이트는 아무것도
     하지 않는다 — 광고가 아닌 계약에 이 판단을 적용할 이유가 없다.
     """
+    from runtime.questions.user_words import user_own_words
+
     body = str(contract_text or "")
-    desc = str(user_description or "")
+    desc = user_own_words(user_description)   # 질문 문구는 담당자 설명이 아니다(2026-12-08)
 
     if not (_RX_ADVERTISING.search(body) or _RX_ADVERTISING.search(desc)
             or "advertis" in str(contract_type_code or "").lower()):
         return AdTransactionModel(model=AD_NOT_ADVERTISING, basis="광고 거래 신호 없음")
 
+    kind = _non_ad_document_kind(body, contract_type_label, contract_type_code)
+    if kind:
+        return AdTransactionModel(
+            model=AD_NOT_ADVERTISING, confident=True,
+            basis=f"계약서 제목·계약유형이 '{kind}' 입니다 — '광고' 는 그 계약의 부수 조항(간판·광고물 설치 등)에만 나옵니다.",
+        )
     if _RX_USER_NOT_AD.search(desc) and not _RX_USER_PRODUCTION.search(desc):
         return AdTransactionModel(
             model=AD_NOT_ADVERTISING, confident=True, user_signal=AD_NOT_ADVERTISING,
@@ -285,7 +325,9 @@ def classify_ad_transaction_model(
         text_model = AD_HYBRID
     elif produces >= 2 and produces > places:
         text_model = AD_CONTENT_PRODUCTION
-    elif places >= 2 and (supplies or produces == 0):
+    elif places >= 2 and (supplies or produces == 0) and (signals["media_act"] or supplies):
+        # 싣는 행위(송출·게재·노출 등)나 광고주 소재 제공이 한 번도 없으면 집행형이 아니다 — "중단·민원·장애" 는
+        # 어느 계약에나 있는 운영 어휘다(2026-12-08 임대차계약 실측).
         text_model = AD_MEDIA_PLACEMENT
     elif produces:
         text_model = AD_CONTENT_PRODUCTION
@@ -305,8 +347,17 @@ def classify_ad_transaction_model(
         basis = f"계약 원문 신호만으로 판정({text_model})."
     elif text_model in (AD_UNCERTAIN, user_signal):
         model = user_signal
-        confident = True
+        # 계약 원문에 그 거래구조의 행위가 한 번도 없으면 담당자 설명의 일상어("건물 노출도", "엘리베이터")만으로
+        # 확신하지 않는다(2026-12-08 임대차계약 실측).
+        confident = text_model == user_signal or bool(
+            signals["media_act"] if user_signal == AD_MEDIA_PLACEMENT else produces)
         basis = "사용자 설명과 계약 원문이 같은 거래구조를 가리킵니다."
+    elif text_model == AD_HYBRID and user_signal in (AD_CONTENT_PRODUCTION, AD_MEDIA_PLACEMENT):
+        # 원문이 제작과 집행을 모두 뚜렷하게 정하고 있고 담당자는 그중 한쪽만 말한 것 — 엇갈림이 아니다(2026-12-08).
+        # 종전에는 이 경우 질문 문구("…게재…")가 설명에 섞여 우연히 혼합형으로 맞아떨어졌다.
+        model = AD_HYBRID
+        confident = True
+        basis = "계약 원문이 제작과 집행을 모두 정하고, 담당자 설명은 그 한쪽을 말합니다."
     else:
         # 엇갈리면 확신하지 않는다. 더 넓은 쪽(혼합형)으로 두어 아무것도 끄지 않는다.
         model = AD_HYBRID
@@ -356,6 +407,7 @@ def resolve_ad_transaction_model(
     user_description: str = "",
     contract_type_code: str = "",
     answers: Any = None,
+    contract_type_label: str = "",
 ) -> AdTransactionModel:
     """거래모델의 **단일 확정 지점**.
 
@@ -379,6 +431,7 @@ def resolve_ad_transaction_model(
         contract_text=contract_text,
         user_description=desc,
         contract_type_code=contract_type_code,
+        contract_type_label=contract_type_label,
     )
 
 

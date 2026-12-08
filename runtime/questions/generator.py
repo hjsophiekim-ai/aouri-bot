@@ -181,7 +181,7 @@ _FOCUS_QUESTION_TEMPLATES: dict[str, tuple[str, str]] = {
         "있다면 규모·빈도를 알려주세요. 사전 통보 의무가 실제 영업활동에 지장을 주는지 판단하는 데 필요합니다.",
     ),
     "publicity_marketing_consent": (
-        "이 계약의 결과물(성적서 등)을 광고·판촉에 실제로 활용할 계획이 있나요?",
+        "이 계약의 결과물을 광고·판촉에 활용할 계획이 있나요(상대방 명칭·상표 사용 포함)?",
         "있다면 어떤 매체·방식으로 활용할 계획인지 알려주세요. 사전 서면동의 요건의 실무 부담을 판단하는 데 필요합니다.",
     ),
 }
@@ -267,6 +267,16 @@ def generate_questions(
     plan = question_plan if isinstance(question_plan, ContractQuestionPlan) else None
     ai_lead: list[Question] = list(plan.questions) if (plan and plan.usable) else []
 
+    # [계약 성격 단일 판정, 2026-12-08] 키워드로 켜지는 유형별 질문 묶음(광고매체·건설·위탁매매·비밀유지)은 계약 전체를
+    # 읽은 판단(AI 계획 → 계약서 제목·고른 유형)이 그 종류일 때만 켠다. 실측: 임대차계약서에 광고 질문 11개.
+    from runtime.questions.contract_nature import pack_allowed, resolve_contract_nature
+
+    nature = resolve_contract_nature(plan=plan, contract_text=str(contract_text or ""),
+                                     contract_type_label=str(contract_type or ""),
+                                     contract_type_code=str(contract_type_code or ""))
+    if isinstance(gate_report, dict):
+        gate_report["contract_nature"] = nature.to_dict()
+
     lead = _build_type_confirmation_questions(entity=entity, contract_type=contract_type, text=contract_text or "")
     if plan is not None:
         # AI가 계약의 성격과 우리 지위를 이미 확정했다면 "자동 분류 신뢰도가
@@ -286,7 +296,7 @@ def generate_questions(
     # 다만 이 신호는 텍스트 휴리스틱이므로, 계약을 읽은 AI가 "이 계약에 매매
     # 거래구조는 없다"고 판단했으면 그 판단이 우선한다(2026-09-10).
     txn_lead: list[Question] = []
-    if detect_sales_transaction_ambiguity(contract_text or ""):
+    if detect_sales_transaction_ambiguity(contract_text or "") and pack_allowed(nature, "sales_consignment"):
         txn_lead = build_transaction_structure_questions()
     if plan is not None:
         txn_lead = filter_static_questions_by_plan(txn_lead, plan)
@@ -370,7 +380,7 @@ def generate_questions(
     # 집행형이면 2차 활용·재가공·저작인격권 질문은 성립하지 않는다 —
     # 취득하는 지식재산이 없기 때문이다. 실측(타운보드 계약): 사용자가
     # '광고 집행을 위탁' 이라고 적었는데도 Q-EFF-ip-scope 가 나갔다.
-    if contract_text:
+    if contract_text and pack_allowed(nature, "advertising"):
         try:
             from runtime.questions.ad_media_questions import (
                 apply_ad_media_question_policy,
@@ -384,6 +394,7 @@ def generate_questions(
                 contract_text=str(contract_text),
                 user_description=str(review_focus or ""),
                 contract_type_code=str(contract_type_code or ""),
+                contract_type_label=str(contract_type or ""),
             )
             _ad_report = apply_ad_media_question_policy(
                 out, _ad_model, max_questions=max_questions,
@@ -397,7 +408,7 @@ def generate_questions(
     # 수급인/재하도급인을 확정하지 못하면 검토 결과를 생성하지 않으므로,
     # 담당자에게 **먼저** 물어 그 상태를 풀 수 있게 한다. 확정된 경우에는
     # 묻지 않는다 — 이미 아는 것을 묻는 질문은 담당자의 시간을 쓴다.
-    if contract_text:
+    if contract_text and pack_allowed(nature, "construction"):
         try:
             from runtime.review.construction_transaction_model import (
                 resolve_construction_transaction_model as _resolve_construction,
@@ -452,7 +463,18 @@ def generate_questions(
     # 채웠든, 확정된 거래모델을 뒤집는 질문은 여기서 걸러진다. 실측: 신규 입사자
     # 비밀유지계약에 "대가(금액·단가) 산정 근거 — 부가가치세·특수관계인",
     # "최대 손해 규모(계약 대가 기준)" 가 나갔다.
-    if contract_text:
+    # [부동산 임대차, 2026-12-08] 계약 성격이 임대차로 정해졌는데 계약을 읽은 AI 질문이 없으면, 거래 원형에서 기계적으로
+    # 만든 일반 질문(검수 기준·단가 산정 근거)이 아니라 임대차에서 결론을 바꾸는 사실을 묻는다.
+    if contract_text and "lease" in nature.families and not (plan and plan.usable):
+        from runtime.questions.lease_questions import build_lease_questions
+        from runtime.questions.user_words import user_own_words
+
+        _lease_qs = build_lease_questions(user_text=user_own_words(review_focus), max_questions=max_questions)
+        _lease_ids = {q.question_id for q in _lease_qs}
+        out = (_lease_qs + [q for q in out if not q.question_id.startswith("Q-EFF-")
+                            and q.question_id not in _lease_ids])[:max_questions]
+
+    if contract_text and pack_allowed(nature, "nda"):
         try:
             from runtime.questions.employee_nda_questions import apply_nda_question_policy
             from runtime.review.employee_nda_model import resolve_employee_nda_model

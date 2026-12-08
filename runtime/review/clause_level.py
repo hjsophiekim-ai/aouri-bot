@@ -3697,6 +3697,8 @@ def build_clause_level_result(
         user_description=str(review_focus or "") if isinstance(review_focus, str) else "",
         contract_type_code=str(_canonical_profile.contract_type or ""),
         answers=answers,
+        # 담당자가 고른 계약유형도 계약 성격 판단에 쓴다 — 임대차를 고른 계약을 광고계약으로 보지 않는다(2026-12-08)
+        contract_type_label=str(contract_type or ""),
     )
     if _real_estate_lease:
         # 철거대상 "광고물"·간판은 임차인의 시설물이다 — 광고 거래가 아니다.

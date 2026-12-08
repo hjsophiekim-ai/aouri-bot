@@ -415,8 +415,20 @@ class EndToEndFilesTest(unittest.TestCase):
         # 대금을 내는 우리(갑)는 매수인 — 관형절 주어("을이 발행한")로 뒤집히지 않고, 공급자 관점 체크리스트 문구는 보류
         role = self.supply["meta"]["deal_flow"]["role"]
         self.assertEqual(role["our_role_kind"], "buyer")
-        codes = {c["code"] for c in self.supply["meta"]["deal_flow"]["fact_corrections"]}
-        self.assertIn("OPPOSITE_SIDE_CHECKLIST", codes)
+        # 공급자 관점 체크리스트 문구("구매자는 … 취소할 수 없다 / 비용을 부담한다")가 우리(매수인)에게 나가면 안 된다.
+        # 2026-12-08: 이제는 그런 문구가 아예 만들어지지 않는다(질문 문구를 사용자 요청으로 읽지 않음) — 만들어졌다면
+        # 보류(OPPOSITE_SIDE_CHECKLIST)돼 있어야 한다. 어느 쪽이든 보류되지 않은 반대편 문구가 없어야 한다.
+        rx = re.compile(r"(?:구매자|매수인|갑)(?:은|는|이|가)\s[^.]{0,80}?(?:할\s*수\s*없|부담한다|부담하여야|하여야\s*한다|제출하여야|지급하여야)")
+        leaked = []
+        for c in self.supply["review"].get("clause_results") or []:
+            if not isinstance(c, dict) or not c.get("is_checklist_item"):
+                continue
+            ri = c.get("redline_instruction") if isinstance(c.get("redline_instruction"), dict) else {}
+            body = " ".join(str(x or "") for x in (ri.get("replacement_text"), ri.get("final_clause_text"), c.get("suggested_rewrite")))
+            if not ri.get("held") and rx.search(body):
+                leaked.append((c.get("clause_id"), body[:80]))
+        self.assertEqual(leaked, [])
+        self.assertIsNone(rx.search(" ".join(self.supply["accepted"])))
         self.assertEqual(self.supply["clean_status"], 200)
         self.assertEqual(self.supply["meta"]["final_docx_check"]["status"], "통과")
 

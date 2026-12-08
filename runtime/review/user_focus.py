@@ -30,7 +30,7 @@ _OBJECTIVES: list[UserFocusObjective] = [
     UserFocusObjective(code="unilateral_setoff", title="일방적 상계권(이의제기권 부재)", keywords=["일방적 상계", "상계권", "상계", "공제", "차감", "이의", "이의제기", "이의 제기"]),
     UserFocusObjective(code="unfair_unit_price_reduction", title="부당한 단가 인하(하도급/공사 단가 리스크)", keywords=["단가", "단가인하", "단가 인하", "감액", "대금감액", "부당", "하도급", "하도급법"]),
     UserFocusObjective(code="rpm_price_fixing", title="재판매가격 유지행위 강제(가격결정권 침해)", keywords=["재판매", "가격유지", "가격 유지", "판매가격", "가격결정", "가격 결정", "가격강제", "가격 강제", "가격 통제"]),
-    UserFocusObjective(code="privacy", title="개인정보/처리위탁/재위탁/침해사고", keywords=["개인정보", "처리위탁", "수탁", "재위탁", "파기", "반환", "침해사고", "유출", "통지"]),
+    UserFocusObjective(code="privacy", title="개인정보/처리위탁/재위탁/침해사고", keywords=["개인정보", "처리위탁", "재위탁", "침해사고", "유출", "개인정보 파기", "개인정보 반환"]),
     UserFocusObjective(code="dispute", title="분쟁해결/재판관할/준거법", keywords=["분쟁", "관할", "전속관할", "합의관할", "준거법", "중재", "조정"]),
     UserFocusObjective(code="exculpatory_clause", title="일방적 면책조항", keywords=["면책", "책임을 지지 아니한다", "책임을지지아니한다", "일체 책임", "일체의 책임", "귀책사유", "고의 또는 중과실", "면책 조항", "면책조항"]),
     UserFocusObjective(code="indemnification_recourse", title="구상권/소송비용 전가", keywords=["구상", "구상권", "소송비용", "변호사 보수", "변호사보수", "전액 배상", "손해 전부"]),
@@ -84,7 +84,10 @@ def _keyword_counts(k: str, low: str, contract_text: str | None) -> bool:
 
 def parse_user_focus_issues(text: str | None, contract_text: str | None = None) -> list[UserFocusObjective]:
     """요청문에서 중점 이슈를 뽑는다. `contract_text` 를 주면 특정 법률관계 낱말은 계약 구조 신호가 있을 때만 센다."""
-    s = (text or "").strip()
+    from runtime.questions.user_words import user_own_words
+
+    # 사전질문 답변 블록의 질문 문구("위약금이나 할인 반환 조건이 있나요?")는 담당자가 제기한 쟁점이 아니다(2026-12-08)
+    s = user_own_words(text).strip()
     if not s:
         return []
     low = s.lower()

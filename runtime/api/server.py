@@ -1781,7 +1781,8 @@ def create_handler(service: RuleQueryService):
                         reason="수정안 자동 적용 보류 — 지적은 유효",
                         detail=str(_held.get("reason") or ""),
                     )
-                if _meta_status.startswith("REVIEW_FAILED"):
+                # 검토의견서(view=brief)는 검토 상태와 관계없이 항상 내보낸다(2026-12-08 지시) — 수정본만 막는다.
+                if _meta_status.startswith("REVIEW_FAILED") and _view != "brief":
                     _json_response(
                         self,
                         HTTPStatus.CONFLICT,
@@ -3071,6 +3072,7 @@ def create_handler(service: RuleQueryService):
                                 answers=doc.get("answers") if isinstance(doc.get("answers"), dict) else answers,
                                 filename=str(((doc.get("input") or {}).get("filename")) or "") or (
                                     str(filename) if isinstance(filename, str) else None),
+                                questions=doc.get("questions") if isinstance(doc.get("questions"), list) else None,
                             )
                             # 법무 승인 대기열(2026-12-02): 이 판에 대한 법무 승인본이 있으면 그 판을 내보낸다.
                             from runtime.review import legal_queue as _lq
@@ -3082,23 +3084,18 @@ def create_handler(service: RuleQueryService):
                                 _binary_response(self, HTTPStatus.OK, doc_bytes, filename=f"aouribot_brief.{_out_ext}",
                                                  content_type=_out_content_type)
                                 return
-                            if getattr(_brief, "delivery_blocked", False):
-                                # 변경추적본 반영 실패·검증 미해결·출력 품질 게이트 상태로 사업팀에 내보내지 않는다 —
-                                # 법무 승인 대기열에 넣고, 법무가 고쳐 승인하면 그 판이 나간다(2026-12-02).
-                                from runtime.review.delivery_docs import brief_delivery as _bd
+                            from runtime.review.delivery_docs import brief_bytes as _brief_bytes
 
-                                _q = _lq.sync(str(session_id), clause_meta,
-                                              filename=str(((doc.get("input") or {}).get("filename")) or ""),
-                                              entity=str(doc.get("entity") or "")) if session_id else None
-                                _json_response(self, HTTPStatus.CONFLICT, {
-                                    "error": "사업팀 전달본은 법무 승인 대기 중입니다" + (
-                                        " — 법무가 반려했습니다" if (_q or {}).get("status") == _lq.REJECTED else ""),
-                                    **_bd(_brief),
-                                    "legal_queue": {"status": (_q or {}).get("status") or _lq.PENDING,
-                                                    "url": f"/admin/legal-queue#{session_id}"},
-                                })
-                                return
-                            doc_bytes = (_brief_pdf if _is_pdf else _brief_docx)(_brief)
+                            if getattr(_brief, "delivery_blocked", False) and session_id:
+                                # 검증 미통과여도 검토의견서는 항상 내보낸다(2026-12-08 지시) — '법무 확인 전 초안' 안내를 붙이고,
+                                # 법무 승인 대기열에는 그대로 올려 법무가 확인·승인할 수 있게 한다.
+                                try:
+                                    _lq.sync(str(session_id), clause_meta,
+                                             filename=str(((doc.get("input") or {}).get("filename")) or ""),
+                                             entity=str(doc.get("entity") or ""))
+                                except Exception:  # noqa: BLE001 - 대기열 기록 실패가 검토의견서 출력을 막지 않는다
+                                    pass
+                            doc_bytes = _brief_bytes(_brief, pdf=_is_pdf)
                             _binary_response(self, HTTPStatus.OK, doc_bytes, filename=f"aouribot_brief.{_out_ext}",
                                              content_type=_out_content_type)
                             return
@@ -3133,12 +3130,13 @@ def create_handler(service: RuleQueryService):
                             verification=((clause_meta or {}).get("verification_gate")
                                           if isinstance(clause_meta, dict) and isinstance(clause_meta.get("verification_gate"), dict) else None),
                         )
-                        if getattr(_brief, "delivery_blocked", False):
-                            from runtime.review.delivery_docs import brief_delivery as _bd
+                        from runtime.review.business_brief import qa_record as _qa_record
+                        from runtime.review.delivery_docs import brief_bytes as _brief_bytes
 
-                            _json_response(self, HTTPStatus.CONFLICT, {"error": _bd(_brief)["message"], **_bd(_brief)})
-                            return
-                        doc_bytes = (_brief_pdf if _is_pdf else _brief_docx)(_brief)
+                        if isinstance(doc.get("questions"), list):
+                            _brief.qa_record = _qa_record(doc.get("questions"), answers if isinstance(answers, dict) else None)
+                        # 검증 미통과여도 검토의견서는 항상 내보낸다(2026-12-08 지시) — 보류 상태면 '법무 확인 전 초안' 안내를 붙인다.
+                        doc_bytes = _brief_bytes(_brief, pdf=_is_pdf)
                         _binary_response(self, HTTPStatus.OK, doc_bytes, filename=f"aouribot_brief.{_out_ext}",
                                          content_type=_out_content_type)
                         return

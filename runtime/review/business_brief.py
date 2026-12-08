@@ -125,6 +125,8 @@ class BusinessBrief:
     held_items: list[str] = field(default_factory=list)
     #: 출력 직전 품질 게이트 결과(output_quality_gate) — 검사 항목·위반 수·위반 내용. 법무·평가용(전달본 본문에 싣지 않는다).
     quality_gate: dict[str, Any] = field(default_factory=dict)
+    #: 아우리봇 사전 질문과 사업부 답변 원문(2026-12-08) — 법무가 최종 검토할 때 무엇을 묻고 무엇을 답했는지 본다.
+    qa_record: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -1444,6 +1446,42 @@ def brief_sections(b: BusinessBrief) -> list[tuple[str, list[tuple[str, str]]]]:
     if held:
         s5.append(("m", f"{', '.join(held)}의 수정 문구는 법무가 확인한 뒤 확정합니다 — 변경추적본에 같은 부분이 있어도 그때까지는 초안입니다."))
     out.append(("5. 파일 안내", s5))
+    if b.qa_record:
+        s6: list[tuple[str, str]] = [("m", "검토 전에 아우리봇이 물은 질문과 사업부가 답한 내용입니다. 답변은 받은 그대로 옮깁니다.")]
+        for n, qa in enumerate(b.qa_record, 1):
+            s6.append(("h", f"질문 {n}. {_s(qa.get('question'))}"))
+            s6.append(("p", f"답변: {_s(qa.get('answer')) or '(답변 없음)'}"))
+        out.append(("6. 사전 질문과 사업부 답변", s6))
+    return out
+
+
+def qa_record(questions: list[Any] | None, answers: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """세션의 사전 질문(questions)과 답변(answers)을 질문 순서대로 잇는다. 선택형 답은 보기 글자로 바꾼다.
+
+    질문 목록에 없는 답변(자유 입력 등)도 버리지 않고 뒤에 붙인다 — 법무가 사업부 답을 빠짐없이 봐야 한다.
+    """
+    answers = answers if isinstance(answers, dict) else {}
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+
+    def _ans(q: dict[str, Any] | None, v: Any) -> str:
+        labels = {str(o.get("value")): str(o.get("label") or "") for o in ((q or {}).get("options") or [])
+                  if isinstance(o, dict)}
+        vals = v if isinstance(v, list) else [v]
+        return ", ".join(labels.get(str(x), _s(x)) for x in vals if _s(x))
+
+    for q in questions or []:
+        if not isinstance(q, dict):
+            continue
+        qid = _s(q.get("question_id"))
+        title = _s(q.get("title") or q.get("question"))
+        if not qid or not title:
+            continue
+        seen.add(qid)
+        out.append({"question_id": qid, "question": title, "answer": _ans(q, answers.get(qid))})
+    for qid, v in answers.items():
+        if _s(qid) not in seen and _s(v):
+            out.append({"question_id": _s(qid), "question": _s(qid), "answer": _ans(None, v)})
     return out
 
 

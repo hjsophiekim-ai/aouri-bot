@@ -230,6 +230,10 @@ def review(*, contract_text: str, entity: str, review_focus: str, answers: dict[
         except Exception as exc:  # noqa: BLE001 - 재검토 실패는 1차 결과를 버리지 않는다
             challenge = {"error": str(exc)[:300]}
     still = [k for k in arts if k not in swept_keys(out.get("clause_sweep"))]
+    # 우리가 임차인인 임대차: 보증금 담보권(전세권·근저당권) 설정 조항이 없으면 엔진이 빠뜨려도 신설 쟁점을 낸다(2026-12-08)
+    from runtime.review.checklists.lease_deposit_security import ensure_deposit_security
+
+    out = ensure_deposit_security(out, contract_text)
     pr = P.to_review(out, contract_text=contract_text)
     coverage = {"articles": len(arts), "judged": len(arts) - len(still),
                 "unjudged": [_label(k) for k in still], "followup": followup, "senior_challenge": challenge,

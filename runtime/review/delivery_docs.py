@@ -90,6 +90,23 @@ def _s_(v: Any) -> str:
 
 UNVERIFIED_MARK = "검증 미통과 초안"
 
+BRIEF_UNVERIFIED_NOTICE = ("이 검토의견서에는 자동 검증을 통과하지 못한 부분이 있어 법무 확인 전 초안입니다. "
+                           "수정 문구를 상대방에게 보내거나 서명하기 전에 법무 확인을 받으십시오.")
+
+
+def brief_bytes(brief: Any, *, pdf: bool = False) -> bytes:
+    """검토의견서(사업팀 전달본)는 검증 통과 여부와 관계없이 항상 만든다(2026-12-08 지시).
+
+    보류 상태(delivery_blocked)면 첫머리에 '법무 확인 전 초안' 안내를 붙인다 — 보류 사유(내부 진단)는 싣지 않는다.
+    """
+    from runtime.review.business_brief import build_business_brief_docx, build_business_brief_pdf, brief_sections
+
+    build = build_business_brief_pdf if pdf else build_business_brief_docx
+    if not getattr(brief, "delivery_blocked", False):
+        return build(brief)
+    sections = [("법무 확인 전 초안 안내", [("k", BRIEF_UNVERIFIED_NOTICE)])] + list(brief_sections(brief))
+    return build(None, sections=sections, title=str(getattr(brief, "title", "") or "계약 검토 결과"))
+
 
 def add_draft_banner(docx_bytes: bytes, text: str) -> bytes:
     """본문 맨 앞에 빨간 굵은 안내 단락을 넣는다(변경추적 없이 — 클린본 전용)."""
@@ -129,8 +146,9 @@ def brief_from_meta(
     medium_issues: list[dict[str, Any]] | None = None,
     user_review_coverage: list[dict[str, Any]] | None = None,
     delivery_remediations: list[dict[str, Any]] | None = None,
+    questions: list[Any] | None = None,
 ):
-    from runtime.review.business_brief import build_business_brief
+    from runtime.review.business_brief import build_business_brief, qa_record
     from runtime.review.verification_gate import ensure_current
 
     ensure_current(meta, clause_results, clauses)
@@ -147,7 +165,7 @@ def brief_from_meta(
         [c for c in clause_results if isinstance(c, dict) and c.get("is_cross_border_check")
          and str(c.get("risk_tier")) == "LOW" and not c.get("excluded_from_brief")])
         if i.clause_id not in seen_ids]
-    return build_business_brief(
+    brief = build_business_brief(
         clause_results=clause_results,
         high_issues=high_issues if high_issues is not None else ff.get("high_issues"),
         medium_issues=medium,
@@ -169,6 +187,9 @@ def brief_from_meta(
         our_labels=list(_ri.get("ours") or []),
         their_labels=list(_ri.get("theirs") or []),
     )
+    # 아우리봇 사전 질문과 사업부 답변 — 법무 최종 검토용으로 검토의견서 끝에 싣는다(2026-12-08)
+    brief.qa_record = qa_record(questions, answers) if questions else []
+    return brief
 
 
 def finalize_review_meta(session: dict[str, Any], review_result: dict[str, Any], *, build: Any = None) -> None:
@@ -236,6 +257,7 @@ def finalize_review_meta(session: dict[str, Any], review_result: dict[str, Any],
             contract_text=str(session.get("text") or ""),
             answers=session.get("answers") if isinstance(session.get("answers"), dict) else None,
             filename=str(((session.get("input") or {}).get("filename")) or "") or None,
+            questions=session.get("questions") if isinstance(session.get("questions"), list) else None,
         )
         meta["business_brief"] = brief.to_dict()
         meta["business_brief_sections"] = [[h, [list(r) for r in rows]] for h, rows in brief_sections(brief)]

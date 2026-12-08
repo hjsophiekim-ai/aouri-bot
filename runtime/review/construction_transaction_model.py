@@ -452,7 +452,9 @@ def classify_construction_transaction(
     이 판단을 적용할 이유가 없다.
     """
     body = str(contract_text or "")
-    desc = str(user_description or "")
+    from runtime.questions.user_words import user_own_words
+
+    desc = user_own_words(user_description)   # 질문 문구는 담당자 설명이 아니다(2026-12-08)
     hits = _signal_hits(body)
     is_construction, confident = _is_construction_contract(hits)
 

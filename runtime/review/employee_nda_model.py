@@ -410,7 +410,9 @@ def resolve_employee_nda_model(
     직후 등) 원문의 비밀유지 문언을 직접 확인한다.
     """
     text = str(contract_text or "")
-    user = str(user_description or "")
+    from runtime.questions.user_words import user_own_words
+
+    user = user_own_words(user_description)   # 질문 문구는 담당자 설명이 아니다(2026-12-08)
     code = str(contract_type_code or "").strip()
     if not text.strip():
         return EmployeeNdaModel(reason="원문 없음")
