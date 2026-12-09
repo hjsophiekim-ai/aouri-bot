@@ -21,12 +21,19 @@ _RX_PAGE = re.compile(r"^\s*\[페이지\s*\d+\]\s*$")
 #: 새 단락을 여는 줄 — 조항 번호, 항목 기호, 목록 번호.
 _RX_PARA_START = re.compile(
     r"^\s*(?:\d{1,3}(?:\s?\.\s?\d{1,3}){0,3}\.?\s+\S|(?:Article|Section)\s+\d|제\s*\d+\s*조|[①-⑳]|"
-    r"[•▪◦■○●\-–]\s|\[[ivxlc]+\]|[a-z]\]\s|\(\s*[a-z0-9]{1,3}\s*\)\s|_{5,}|[가-하]\.\s)",
+    r"[•▪◦■○●\-–]\s|\[[ivxlc]+\]|[a-z]\]\s|\(\s*[a-z0-9]{1,3}\s*\)\s|_{5,}|[가-하]\.\s|"
+    # 맺음말·날짜·서명란·별첨 — 마지막 항에 붙으면 신설 조가 서명란 뒤에 들어갔다(2026-12-09 광고계약 제19조)
+    r"본\s*계약의?\s*체결을\s*증명|이상과?\s*같이\s*계약|위\s*계약을\s*증명|IN\s+WITNESS|"
+    r"\d{4}\s*년\s*\d{1,2}\s*월\s*\d{1,2}\s*일\s*$|“[^”]{1,12}”\s+“[^”]{1,12}”\s*$|사업자\s*등록\s*번호|"
+    r"대\s*표\s*(?:이\s*사|자)\s|별\s*첨\s*\d|\[?\s*별\s*(?:지|표)\s*\d)",
     re.IGNORECASE,
 )
 #: 조 제목 줄 — 굵게.
 _RX_HEADING = re.compile(r"^\s*(?:\d{1,2}\.\s+[A-Z가-힣][^.;:]{0,90}|(?:Article|Section)\s+\d{1,3}\b[^.;:]{0,90}|"
-                         r"제\s*\d+\s*조(?:\s*\([^)]{0,40}\))?)\s*$")
+                         r"제\s*\d+\s*조(?:\s*\([^)]{0,40}\))?|"
+                         # 괄호 없는 짧은 조 제목("제4조 용역업무의 수행") — 본문과 한 단락으로 붙던 문제(2026-12-09)
+                         r"제\s*\d+\s*조(?:\s*의\s*\d+)?\s+(?![에의을를은는와과및제이가])[가-힣A-Za-z·∙ ]{1,24}(?<![다함음])"
+                         r")\s*$")
 
 
 @dataclass
@@ -127,21 +134,28 @@ def _flat(s: str) -> str:
     return re.sub(r"\s+", " ", str(s or "")).strip()
 
 
+def _canon(s: str) -> str:
+    """대조용 정규형 — 글자·숫자만 남긴다(띄어쓰기·괄호·따옴표·문장부호 차이를 무시)."""
+    return re.sub(r"[^0-9A-Za-z가-힣]", "", str(s or ""))
+
+
 def verify_conversion(docx_bytes: bytes, clauses: list[dict[str, Any]] | None) -> dict[str, Any]:
     """조항마다 원문이 변환본에 빠짐없이·한 번만 들어갔는지 본다."""
     from runtime.review.docx_redline import docx_paragraph_texts
 
-    full = _flat(" ".join(docx_paragraph_texts(docx_bytes)))
+    # 조항 text 는 제목을 정규화해 담는다('제 1조 (목적) 본 계약은' → '목적 본 계약은'). 글자 그대로 대조하면
+    # 거의 모든 조항이 '확인하지 못함'으로 나왔다(2026-12-09 PDF 실사례 17개 중 16개). 띄어쓰기·문장부호를 빼고 대조한다.
+    full = _canon(" ".join(docx_paragraph_texts(docx_bytes)))
     missing: list[str] = []
     duplicated: list[str] = []
     checked = 0
     for c in clauses or []:
-        t = _flat(c.get("text") if isinstance(c, dict) else getattr(c, "text", ""))
+        t = _canon(c.get("text") if isinstance(c, dict) else getattr(c, "text", ""))
         path = str((c.get("display_path") if isinstance(c, dict) else getattr(c, "display_path", "")) or "")
-        if len(t) < 20:
+        if len(t) < 15:
             continue
         checked += 1
-        probe = t[:160]
+        probe = t[:120]
         n = full.count(probe)
         if n == 0:
             missing.append(path)

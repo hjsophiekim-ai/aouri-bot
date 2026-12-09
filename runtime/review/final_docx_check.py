@@ -32,6 +32,9 @@ NOT_REFLECTED = "제안만 있음·파일 미반영"
 _RX_SYSTEM_BANNER = re.compile(r"^\s*\[(?:검증\s*미통과\s*초안|협상\s*초안[^\]]*)\]|^\s*(?:UNVERIFIED DRAFT|DRAFT FOR NEGOTIATION)")
 _RX_LEAD_NO = re.compile(r"^\s*(?:\(\d+\)|[①-⑳]|\d+(?:\.\d+)*\.?(?=\s))\s*")
 _RX_SUB = re.compile(r"^\s*(\d+)\.(\d+)\s")
+#: 날짜 줄로 시작하는 서명란, (인)·서명 또는 날인·귀중 — 계약서 곳곳에서 같은 문장으로 되풀이되는 것이 정상이다.
+_RX_SIGN_BLOCK = re.compile(r"^\s*\d{4}\s*년\s*\d{1,2}\s*월\s*\d{1,2}\s*일|\(\s*인\s*\)|서명\s*또는\s*날인|귀중\s*$|"
+                            r"IN\s+WITNESS|By:\s*_|Signature", re.I)
 #: "②-2"·"②의2" 는 ② 뒤에 붙인 가지 번호다 — ② 중복으로 세지 않는다(2026-12-04 시뮬: 신설 가지 항 때문에 수정안 3건 보류)
 _RX_CIRCLED = re.compile(r"^\s*([①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳])(?!\s*(?:[-–]|의)\s*\d)")
 _RX_INTERNAL = re.compile(r"\[(?:추가\s*권고|HIGH|MEDIUM|LOW|필수수정|권장수정|검토\s*의견|수정\s*이유)[^\]]*\]|수정\s*이유\s*[:：]|"
@@ -131,6 +134,10 @@ def check_docx(accepted: list[str], original: list[str], *, labels: list[str], l
         for x in _sentences(p):
             a_sent[_ws(x)] = a_sent.get(_ws(x), 0) + 1
     for x, n in a_sent.items():
+        # 날짜·서명란은 계약서·일반조건·서약서마다 되풀이된다 — 서명일 오기("2023 년")를 고치면 표지 서명란과 같은 문장이
+        # 되어 '같은 문장 2회' 로 잡히고, 어느 쟁점에도 묶이지 않아 모든 수정 문구가 보류되던 문제(2026-12-09 공사도급)
+        if _RX_SIGN_BLOCK.search(x):
+            continue
         if n > 1 and n > o_sent.get(x, 0):
             probs.append({"code": "DUP_SENTENCE", "where": "", "detail": f"같은 문장 {n}회: {x[:60]}", "token": x})
     existing_arts = set(a_arts)

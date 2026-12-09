@@ -164,6 +164,11 @@ def extract_text_from_file(file_path: Path) -> TextExtractionResult:
             text = _norm_text(_strip_zero_width_and_ctrl(extracted["text"]))
             raw_markup_text = extracted.get("raw_markup_text")
             meta = extracted.get("meta")
+            # 상대방·사업부가 단 Word 메모도 PDF 여백 메모와 같은 통로로 넘긴다 — 메모의 수정 제안·합의값을 검토가
+            # 모르고 지나치던 문제(2026-12-09)
+            _cm = docx_comment_notes(file_path)
+            if _cm:
+                meta = {**(meta or {}), "margin_annotations": list((meta or {}).get("margin_annotations") or []) + _cm}
             if _contains_wordprocessingml_markers(text):
                 return TextExtractionResult(
                     False,
@@ -254,6 +259,46 @@ def extract_text_from_xlsx(file_path: Path) -> str:
             parts.append(f"[시트: {sheet_name}]\n" + "\n".join(sheet_lines))
     wb.close()
     return "\n\n".join(parts)
+
+
+def docx_comment_notes(file_path: Path) -> list[str]:
+    """word/comments.xml 의 메모 → ["메모[작성자]: 본문", …]. 메모가 붙은 본문 구절도 앞에 적는다."""
+    import zipfile
+    import xml.etree.ElementTree as ET
+
+    W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+    try:
+        with zipfile.ZipFile(str(file_path)) as z:
+            if "word/comments.xml" not in z.namelist():
+                return []
+            croot = ET.fromstring(z.read("word/comments.xml"))
+            droot = ET.fromstring(z.read("word/document.xml"))
+    except Exception:
+        return []
+    # 메모가 걸린 본문 구절(commentRangeStart ~ End)
+    anchors: dict[str, list[str]] = {}
+    open_ids: list[str] = []
+    for el in droot.iter():
+        if el.tag == f"{W}commentRangeStart":
+            open_ids.append(el.get(f"{W}id") or "")
+            anchors.setdefault(open_ids[-1], [])
+        elif el.tag == f"{W}commentRangeEnd":
+            cid = el.get(f"{W}id") or ""
+            if cid in open_ids:
+                open_ids.remove(cid)
+        elif el.tag == f"{W}t" and open_ids:
+            for cid in open_ids:
+                anchors[cid].append(el.text or "")
+    out: list[str] = []
+    for c in croot.iter(f"{W}comment"):
+        body = "\n".join("".join(t.text or "" for t in p.iter(f"{W}t")) for p in c.iter(f"{W}p")).strip()
+        if not body:
+            continue
+        who = (c.get(f"{W}author") or "").strip()
+        anc = re.sub(r"\s+", " ", "".join(anchors.get(c.get(f"{W}id") or "", []))).strip()
+        head = f"메모[{who}]" if who else "메모"
+        out.append(f"{head}{f' (본문: “{anc[:80]}”)' if anc else ''}: {body}")
+    return out
 
 
 def extract_text_from_docx(file_path: Path) -> dict[str, object]:
@@ -675,6 +720,65 @@ def split_margin_annotations(page) -> tuple[str, str]:
     return left_text, right_text
 
 
+# ── 항 번호(①②…) 복원 ───────────────────────────────────────────────────
+# 일부 PDF(워드 → PDF, 글꼴 하위 집합)는 원문자 항 번호 ①②③ 를 숫자 "1" "2" "3" 으로 돌려준다(2026-12-09
+# 광고계약: 제3조~제18조의 ①이 모두 "1 “갑”은 …"). 그대로 두면 변환본(DOCX)에 "1", "2" 가 찍히고, 표의 행 번호와
+# 구별되지 않는다. 조 제목과 같은 왼쪽 여백에서 시작하는 "숫자 + 공백" 줄만, 조마다 1부터 차례로 이어질 때 바꾼다.
+# 표의 행 번호(들여 쓴 칸)·목록 번호("1.")·문장 속 숫자는 건드리지 않는다.
+_CIRCLED = "①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳"
+_RX_NUM_LINE = re.compile(r"^(\d{1,2})\s+(?![.)])(\S.*)$")
+_RX_ART_LINE = re.compile(r"^\s*제\s*\d+\s*조")
+
+
+def _margin_number_keys(page) -> set[str]:
+    """조 제목과 같은 왼쪽 여백에서 '숫자 + 공백' 으로 시작하는 줄의 뒷부분 머리(비교 키)."""
+    try:
+        lines = page.extract_text_lines()
+    except Exception:
+        return set()
+    if not lines:
+        return set()
+    anchors = [float(ln["x0"]) for ln in lines if _RX_ART_LINE.match(ln["text"]) or re.match(r"^\s*[①-⑳]", ln["text"])]
+    if not anchors:
+        return set()
+    margin = min(anchors)
+    keys: set[str] = set()
+    for ln in lines:
+        m = _RX_NUM_LINE.match(ln["text"].strip())
+        if m and abs(float(ln["x0"]) - margin) <= 4.0:
+            keys.add(_num_key(m.group(2)))
+    return keys
+
+
+def _num_key(rest: str) -> str:
+    return re.sub(r"\s+", "", rest)[:14]
+
+
+def restore_circled_numbers(text: str, keys: set[str]) -> tuple[str, int]:
+    """keys 에 든 줄만, 조마다 1부터 이어지는 번호일 때 원문자로 바꾼다. (바꾼 텍스트, 바꾼 줄 수)."""
+    if not keys:
+        return text, 0
+    out: list[str] = []
+    expected = 0
+    n = 0
+    for line in text.split("\n"):
+        if _RX_ART_LINE.match(line):
+            expected = 1
+            out.append(line)
+            continue
+        m = _RX_NUM_LINE.match(line.strip())
+        if m and expected and _num_key(m.group(2)) in keys and int(m.group(1)) == expected and expected <= 20:
+            lead = line[:len(line) - len(line.lstrip())]
+            out.append(f"{lead}{_CIRCLED[expected - 1]} {m.group(2)}")
+            expected += 1
+            n += 1
+            continue
+        if re.match(r"^\s*[①-⑳]", line):
+            expected = _CIRCLED.index(line.strip()[0]) + 2
+        out.append(line)
+    return "\n".join(out), n
+
+
 def extract_text_from_pdf(file_path: Path) -> str:
     """하위 호환용 단순 wrapper — 품질 정보 없이 텍스트만 필요한 기존
     호출부를 위해 남겨둔다. 새 코드는 extract_pdf_text_with_quality()를
@@ -792,16 +896,18 @@ def extract_pdf_text_with_quality(file_path: Path) -> PdfExtractionResult:
         texts: list[str] = []
         margin_annotations.clear()
         raw_pages: list[str] = []
+        num_keys: set[str] = set()
         with pdfplumber.open(str(file_path)) as pdf:
             for page in pdf.pages:
                 t, note = split_margin_annotations(page)
                 if note and note.strip():
                     margin_annotations.append(note.strip())
                 raw_pages.append(t or "")
+                num_keys |= _margin_number_keys(page)
         for page_num, t in enumerate(strip_running_headers(raw_pages)[0], 1):
             if t and t.strip():
                 texts.append(f"[페이지 {page_num}]\n{t.strip()}")
-        return join_line_hyphenation("\n\n".join(texts))
+        return restore_circled_numbers(join_line_hyphenation("\n\n".join(texts)), num_keys)[0]
 
     def _pymupdf() -> str:
         import fitz

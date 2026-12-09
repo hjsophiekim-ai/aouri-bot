@@ -76,7 +76,9 @@ class BriefRulesTest(unittest.TestCase):
     def test_undecided_amount_is_marked_not_invented(self) -> None:
         self.assertEqual(undecided_terms("최고액은 금 [    ]원으로 한다", contract_text="", answers_text=""),
                          ["최고액은 금 [    ]원"])
-        self.assertEqual(undecided_terms("10영업일 이내", contract_text="", answers_text=""), ["10영업일"])
+        # 2026-12-09: 30 이하의 절차 기한(통지·회신 등)은 표준 제안값이라 '합의 전 조건' 으로 싣지 않는다
+        self.assertEqual(undecided_terms("10영업일 이내", contract_text="", answers_text=""), [])
+        self.assertEqual(undecided_terms("60일 이내", contract_text="", answers_text=""), ["60일"])
         self.assertEqual(undecided_terms("3개월 이내", contract_text="기간은 3 개월", answers_text=""), [])
 
     def test_unsupported_law_assertion_dropped_from_brief(self) -> None:

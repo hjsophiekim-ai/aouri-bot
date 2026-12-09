@@ -145,6 +145,8 @@ def _challenge_focus(review_focus: str, out: dict[str, Any]) -> str:
     """시니어 재검토 지시 — 첫 검토가 '유지'로 넘긴 조를 반대 입장에서 다시 본다(같은 절차·같은 출력 형식)."""
     kept = [str(r.get("clause_path") or "") for r in out.get("clause_sweep") or [] if str(r.get("verdict")) == "유지"]
     found = [f"- {i.get('clause_path')}: {i.get('title')}" for i in out.get("issues") or []]
+    edits = [f"- {i.get('clause_path')}: {str((i.get('rewrite') or {}).get('replacement_text') or '')[:160]}"
+             for i in out.get("issues") or [] if str((i.get("rewrite") or {}).get("replacement_text") or "").strip()]
     return ((review_focus or "").rstrip() + "\n\n" if review_focus else "") + (
         "[시니어 재검토 지시] 아래는 주니어 변호사의 1차 검토 결과다. 당신은 이를 감수하는 시니어 사내변호사다.\n"
         "1차 검토가 찾은 쟁점:\n" + ("\n".join(found) or "- (없음)") + "\n"
@@ -153,6 +155,11 @@ def _challenge_focus(review_focus: str, out: dict[str, Any]) -> str:
         "일방 상계·차감, 책임의 일방 전가, 기한의 이익 상실, 무제한 책임) ② 기준·금액·기한·절차가 정해지지 않아 분쟁이 될 부분 "
         "③ 다른 조항·별첨·금액과 맞지 않는 부분(조항 참조 번호, 합계, 비율, 거래 구조와 다른 대금·세금계산서·수금 주체) "
         "④ 거래 구조상 적용되는 법령의 금지·의무 위반 소지(요건이 거래 사실로 확인될 때만). "
+        "또 1차 검토의 수정 문구를 아래에 적었다. 각 수정 문구와 부딪히는 같은 조·다른 조·표의 문장(넓힌 권리를 다시 좁히는 문장, "
+        "새 의무와 충돌하는 '전적으로 상대방 권한' 문장, 표의 채널·분량·기간)이 남아 있으면 그 문장을 고치는 쟁점을 새로 쓴다. "
+        "수정 문구가 계약에 없는 절차(예: 한 번뿐인 정산에 '다음 정산')를 가리키면 바로잡는 쟁점을 쓴다. "
+        "상대방 미이행·노출 중단·해지 때 우리가 낸 돈을 돌려받는 근거가 없으면 쟁점으로 쓴다.\n"
+        "1차 수정 문구:\n" + ("\n".join(edits) or "- (없음)") + "\n"
         "1차 검토가 놓친 쟁점만 issues 에 새로 쓴다. 1차 검토에 이미 있는 쟁점은 다시 쓰지 않는다. 문제가 없으면 issues 를 빈 배열로 둔다. "
         "통상적이고 우리에게 해가 없는 조항은 쟁점으로 만들지 않는다. answers 는 빈 배열로 둔다. "
         "clause_sweep 에는 다시 본 조의 최종 판정을 남긴다.")
@@ -189,7 +196,8 @@ def _merge(first: dict[str, Any], extra: dict[str, Any], prefix: str = "S") -> d
 
 
 def review(*, contract_text: str, entity: str, review_focus: str, answers: dict[str, Any] | None,
-           source_docx: bytes | None = None, call: Any = None, filename: str = "") -> dict[str, Any]:
+           source_docx: bytes | None = None, call: Any = None, filename: str = "",
+           notes: list[str] | None = None) -> dict[str, Any]:
     """사내변호사 엔진 실행. 반환: {'result': ProtoResult, 'output', 'coverage': {...}, 'usd', 'seconds', 'provider', 'model'}.
     call: 모델 호출 함수(시험에서 바꿔 끼운다) — 기본 runtime.prototype.review.call_claude."""
     from runtime.prototype import review as P
@@ -201,6 +209,10 @@ def review(*, contract_text: str, entity: str, review_focus: str, answers: dict[
     if str(filename or "").strip():
         # 파일명("…_수정본", "회신") — 이미 협의한 판인지 판단하는 단서(절차 지침 원칙 10, 2026-12-07)
         kw["filename"] = str(filename).strip()
+    notes = [str(n).strip() for n in notes or [] if str(n).strip()]
+    if notes:
+        # 계약서 여백 메모(상대방·우리 쪽 의견) — 엔진이 모두 처리하도록 따로 넘긴다(절차 지침 원칙 11, 2026-12-09)
+        kw["notes"] = notes
     rec = call(review_focus=review_focus or "", **kw)
     out = rec["output"]
     usd, secs = float(rec.get("usd") or 0.0), float(rec.get("seconds") or 0.0)
@@ -234,7 +246,9 @@ def review(*, contract_text: str, entity: str, review_focus: str, answers: dict[
     from runtime.review.checklists.lease_deposit_security import ensure_deposit_security
 
     out = ensure_deposit_security(out, contract_text)
-    pr = P.to_review(out, contract_text=contract_text)
+    # 사용자 답변·요청·계약서 메모에 나온 값은 지어낸 숫자가 아니다 — 빈칸으로 바꾸지 않는다
+    allowed = "\n".join([review_focus or "", *[str(v) for v in (answers or {}).values()], *notes])
+    pr = P.to_review(out, contract_text=contract_text, allowed_text=allowed)
     coverage = {"articles": len(arts), "judged": len(arts) - len(still),
                 "unjudged": [_label(k) for k in still], "followup": followup, "senior_challenge": challenge,
                 "stage": "first" if first_only else "full"}
@@ -269,6 +283,45 @@ def _use_counsel_parties(meta: dict[str, Any], role: dict[str, Any], contract_te
     meta["counsel_parties"] = {"ours": ours, "theirs": theirs, "replaced": {"ours": old_o, "theirs": old_t}}
 
 
+def _checklist_titles() -> dict[str, str]:
+    """type_checklists.md 의 '## F. IT 용역…' 제목 → {'F': 'F. IT 용역…'}."""
+    from pathlib import Path
+
+    try:
+        text = (Path(__file__).resolve().parents[1] / "prototype" / "type_checklists.md").read_text(encoding="utf-8")
+    except OSError:
+        return {}
+    return {m.group(1): m.group(0)[3:].strip() for m in re.finditer(r"^## ([A-Z])\.[^\n]*", text, re.M)}
+
+
+def counsel_type_label(checklist: list[dict[str, Any]]) -> str:
+    """유형별 체크리스트에서 엔진이 고른 유형 — 가장 많이 판정한 유형 이름("K. 광고 게재·콘텐츠 제작(…)" → "광고 게재·콘텐츠 제작")."""
+    counts: dict[str, int] = {}
+    titles = _checklist_titles()
+    for row in checklist or []:
+        raw = str(row.get("type") or "").strip()
+        # 유형 기호만 쓴 경우("F") — 체크리스트 절 제목으로 바꾼다(문서 머리에 "F 계약" 이 찍히던 문제, 2026-12-09)
+        if re.fullmatch(r"[A-Z][.)]?", raw):
+            raw = titles.get(raw[0], "")
+        # "K. 광고…", "K) 광고…", "K 광고…" 모두 — 문서 머리에 "K 광고 게재…" 로 기호가 새던 문제(2026-12-09)
+        t = re.sub(r"^\s*[A-Z](?:\s*[.)]|\s)\s*", "", raw).strip()
+        t = re.sub(r"\s*[(（].*$", "", t).strip()
+        t = re.sub(r"\s*—.*$", "", t).strip()
+        if t and t != "공통":
+            counts[t] = counts.get(t, 0) + 1
+    return max(counts, key=counts.get) if counts else ""
+
+
+def _use_counsel_type(meta: dict[str, Any], checklist: list[dict[str, Any]]) -> None:
+    label = counsel_type_label(checklist)
+    cs = meta.get("canonical_state") if isinstance(meta.get("canonical_state"), dict) else None
+    if not label or cs is None:
+        return
+    if cs.get("contract_type_label") and cs.get("contract_type_label") != label:
+        cs["legacy_contract_type_label"] = cs.get("contract_type_label")
+    cs["contract_type_label"] = f"{label} 계약" if not label.endswith("계약") else label
+
+
 def apply(*, clause_results: list[dict[str, Any]], meta: dict[str, Any], run: dict[str, Any]) -> list[dict[str, Any]]:
     """기존 엔진 결과(clause_results·meta)를 사내변호사 엔진 결과로 바꾼다. 새 clause_results 를 돌려준다.
     기존 엔진의 결과는 버리지 않고 meta['legacy_engine'] 에 건수만 남긴다(법무 비교용)."""
@@ -301,6 +354,7 @@ def apply(*, clause_results: list[dict[str, Any]], meta: dict[str, Any], run: di
     meta["party_role"] = {**(meta.get("party_role") or {}), **pr.meta["party_role"]} \
         if isinstance(meta.get("party_role"), dict) else pr.meta["party_role"]
     _use_counsel_parties(meta, pr.meta["party_role"], run.get("contract_text") or "")
+    _use_counsel_type(meta, pr.meta["prototype"].get("checklist") or [])
     # 기존 엔진의 거래 판단·시나리오 서술은 다른 쟁점 목록을 전제로 쓴 것이라 섞으면 서로 어긋난다
     for k in ("deal_assessment", "deal_scenarios", "overall_recommendation"):
         meta.pop(k, None)
@@ -316,7 +370,7 @@ def apply(*, clause_results: list[dict[str, Any]], meta: dict[str, Any], run: di
 
 def try_apply(*, clause_results: list[dict[str, Any]], meta: dict[str, Any], contract_text: str, entity: str,
               review_focus: str | None, answers: dict[str, Any] | None, source_docx: bytes | None = None,
-              filename: str = "",
+              filename: str = "", notes: list[str] | None = None,
               call: Any = None) -> list[dict[str, Any]]:
     """실행 조건이 맞으면 엔진을 돌려 결과를 바꾸고, 아니면(또는 실패하면) 기존 결과를 그대로 돌려준다."""
     ok, why = should_run() if call is None else (True, "")
@@ -325,7 +379,7 @@ def try_apply(*, clause_results: list[dict[str, Any]], meta: dict[str, Any], con
         return clause_results
     try:
         run = review(contract_text=contract_text, entity=entity, review_focus=review_focus or "", answers=answers,
-                     source_docx=source_docx, call=call, filename=filename)
+                     source_docx=source_docx, call=call, filename=filename, notes=notes)
     except Exception as exc:  # noqa: BLE001 - 실패하면 기존 엔진 결과로 계속
         logger.warning("counsel engine failed — legacy result kept: %s", exc)
         meta["counsel_engine"] = {"used": False, "reason": "실행 실패 — 기존 엔진 결과 사용", "error": str(exc)[:500]}

@@ -107,21 +107,25 @@ SCHEMA: dict[str, Any] = _obj({
 # 또는 맨 위 문자열 배열 하나만 더해도 API 가 400("compiled grammar is too large")을 돌려주고 모든 검토가 기존 엔진으로
 # 떨어졌다. 양보안·상대방용 사유는 action 문장 끝에 표지("양보안:", "상대방 사유:")로 받고 split_action 이 나눈다.
 
-_RX_ACTION_TAG = re.compile(r"\s*(?:/\s*)?(양보안|상대방\s*사유)\s*[:：]\s*")
+_RX_ACTION_TAG = re.compile(r"\s*(?:/\s*)?(양보안|상대방\s*사유|실익|수용\s*가능성)\s*[:：]\s*")
+
+
+def action_parts(action: str) -> dict[str, str]:
+    """"조치 … 실익: … 수용 가능성: … 양보안: … 상대방 사유: …" → {main, benefit, acceptance, fallback, note}."""
+    parts = _RX_ACTION_TAG.split(str(action or ""))
+    out = {"main": parts[0].strip(), "benefit": "", "acceptance": "", "fallback": "", "note": ""}
+    for tag, val in zip(parts[1::2], parts[2::2]):
+        val = val.strip().rstrip("/").strip()
+        key = ("fallback" if tag.startswith("양보") else "benefit" if tag == "실익"
+               else "acceptance" if tag.startswith("수용") else "note")
+        out[key] = val
+    return out
 
 
 def split_action(action: str) -> tuple[str, str, str]:
     """"조치 … 양보안: … 상대방 사유: …" → (조치, 양보안, 상대방용 사유). 표지가 없으면 (action, "", "")."""
-    text = str(action or "")
-    parts = _RX_ACTION_TAG.split(text)
-    main, fb, note = parts[0].strip(), "", ""
-    for tag, val in zip(parts[1::2], parts[2::2]):
-        val = val.strip().rstrip("/").strip()
-        if tag.startswith("양보"):
-            fb = val
-        else:
-            note = val
-    return main, fb, note
+    a = action_parts(action)
+    return a["main"], a["fallback"], a["note"]
 
 
 def _canon_state(v: str) -> str:
@@ -236,7 +240,8 @@ def _checklist_block() -> str:
     return "[유형별 필수 조항 체크리스트(절차 지침 원칙 9 에 따라 적용)]\n" + path.read_text(encoding="utf-8").strip()
 
 
-def user_text(*, contract_text: str, entity: str, review_focus: str, answers: dict[str, Any], filename: str = "") -> str:
+def user_text(*, contract_text: str, entity: str, review_focus: str, answers: dict[str, Any], filename: str = "",
+              notes: list[str] | None = None) -> str:
     parts = [f"[의뢰 회사(우리)] {entity or '(미지정 — 계약서에서 우리 쪽을 판단하고 근거를 our_party 에 적을 것)'}"]
     if filename:
         parts.append(f"[계약서 파일명] {filename}")
@@ -250,12 +255,16 @@ def user_text(*, contract_text: str, entity: str, review_focus: str, answers: di
     if answers:
         parts.append("[사용자 답변(사용자 진술 — 계약서와 다르면 사실로 쓰지 말 것)]\n"
                      + "\n".join(f"- {k}: {v}" for k, v in sorted(answers.items())))
+    if notes:
+        # 계약서 여백 메모(워드 주석이 PDF 에 찍힌 것) — 본문에서 떼어 냈으므로 따로 알린다(절차 지침 원칙 11, 2026-12-09)
+        parts.append("[계약서에 달린 메모 — 본문이 아님. 누가 썼는지 내용으로 판단하고 모두 처리할 것]\n"
+                     + "\n".join(f"- {str(n).strip()}" for n in notes if str(n).strip()))
     parts.append("[계약서 원문]\n" + contract_text)
     return "\n\n".join(parts)
 
 
 def cache_key(cfg: dict[str, Any], *, contract_text: str, images: list[tuple[str, bytes]], entity: str,
-              review_focus: str, answers: dict[str, Any], filename: str = "") -> str:
+              review_focus: str, answers: dict[str, Any], filename: str = "", notes: list[str] | None = None) -> str:
     h = hashlib.sha256()
     for part in (cfg["procedure_version"], hashlib.sha256(procedure_text().encode()).hexdigest(),
                  ("" if cfg.get("provider", "anthropic") == "anthropic" else cfg["provider"]), cfg["model"],
@@ -264,7 +273,8 @@ def cache_key(cfg: dict[str, Any], *, contract_text: str, images: list[tuple[str
                  *([hashlib.sha256(_criteria_block(entity).encode()).hexdigest()] if _criteria_block(entity) else []),
                  *([hashlib.sha256(_checklist_block().encode()).hexdigest()] if _checklist_block() else []),
                  *[hashlib.sha256(d).hexdigest() for _, d in images],
-                 *([filename] if filename else [])):
+                 *([filename] if filename else []),
+                 *([json.dumps(list(notes), ensure_ascii=False)] if notes else [])):
         h.update(part.encode("utf-8"))
         h.update(b"\x00")
     return h.hexdigest()[:32]
@@ -292,12 +302,12 @@ class ReplayMiss(RuntimeError):
 
 def call_claude(*, contract_text: str, entity: str, review_focus: str, answers: dict[str, Any],
                 source_path: Path | bytes | None = None, mode: str = "live",
-                provider: str | None = None, filename: str = "") -> dict[str, Any]:
+                provider: str | None = None, filename: str = "", notes: list[str] | None = None) -> dict[str, Any]:
     """{'output': 정형 결과, 'usage': {...}, 'usd': 실제 비용, 'seconds', 'cached': bool, 'key'}."""
     cfg = load_config(provider)
     images = docx_images(source_path)
     key = cache_key(cfg, contract_text=contract_text, images=images, entity=entity, review_focus=review_focus,
-                    answers=answers, filename=filename)
+                    answers=answers, filename=filename, notes=notes)
     cpath = CACHE_DIR / f"{key}.json"
     if cpath.exists() and mode != "refresh":
         rec = json.loads(cpath.read_text(encoding="utf-8"))
@@ -309,7 +319,8 @@ def call_claude(*, contract_text: str, entity: str, review_focus: str, answers: 
         raise CostCapExceeded(f"예상 비용 ${est['usd']} > 계약당 상한 ${cfg['cost_cap_usd_per_contract']}")
     if cfg["provider"] == "openai":
         rec = _call_openai(cfg, images=images, est=est, text=user_text(
-            contract_text=contract_text, entity=entity, review_focus=review_focus, answers=answers, filename=filename))
+            contract_text=contract_text, entity=entity, review_focus=review_focus, answers=answers, filename=filename,
+            notes=notes))
         CACHE_DIR.mkdir(parents=True, exist_ok=True)
         cpath.write_text(json.dumps(rec, ensure_ascii=False, indent=1), encoding="utf-8")
         return {**rec, "cached": False, "key": key}
@@ -325,7 +336,8 @@ def call_claude(*, contract_text: str, entity: str, review_focus: str, answers: 
         content.append({"type": "text", "text": f"위 이미지 {len(images)}개는 계약서 본문·별첨에 들어 있는 표·글자 이미지다. "
                                                 "판독한 내용은 계약 내용으로 다루고, 인용할 때는 '[이미지 판독]'이라고 밝힌다(quote 에는 넣지 않는다)."})
     content.append({"type": "text", "text": user_text(contract_text=contract_text, entity=entity,
-                                                      review_focus=review_focus, answers=answers, filename=filename)})
+                                                      review_focus=review_focus, answers=answers, filename=filename,
+                                                      notes=notes)})
     t0 = time.perf_counter()
     # 긴 응답을 받는 도중 사내망·프록시가 연결을 끊는 일이 있다(2026-12-03 실측: WinError 10054).
     # 스트림 중간 끊김은 SDK 가 재시도하지 않으므로 여기서 다시 요청한다(최대 3회, 간격을 늘려 가며).
@@ -451,27 +463,104 @@ class ProtoResult:
 
 
 #: 당사자가 합의할 상업조건 숫자(기간·비율·금액·횟수). 원문에 없는 값은 지어낸 것으로 보고 [ ] 로 바꾼다.
-_RX_TERM = re.compile(r"(?<![\d.,])\d{1,3}(?:,\d{3})*(?:\.\d+)?\s*(?:영업일|일|개월|주|년|%|퍼센트|회|원|만\s*원|억\s*원)"
-                      r"|(?<![\d.,])\d+(?:\.\d+)?\s*(?:days?|months?|years?|weeks?|business\s+days|percent)\b", re.I)
+_RX_TERM = re.compile(r"(?<![\d.,])\d{1,3}(?:,\d{3})*(?:\.\d+)?\s*(?:영업일|시간|일|개월|주|년|%|퍼센트|회|원|만\s*원|억\s*원)"
+                      r"|(?<![\d.,])\d+(?:\.\d+)?\s*(?:days?|months?|years?|weeks?|business\s+days|hours?|percent)\b", re.I)
 
 
-def blank_new_terms(text: str, contract_text: str) -> tuple[str, int]:
-    src = re.sub(r"\s+", "", contract_text)
+def _procedural_period(m: re.Match, text: str) -> bool:
+    """상대방 절차 의무 기한(통지·삭제·회신·반환 — 30 이하의 시간·영업일·일)은 우리 첫 제안값으로 둔다(절차 지침 원칙 12).
+    날짜("2월 22일")·금액·요율·개월·년은 해당하지 않는다."""
+    g = m.group(0)
+    num = re.match(r"\d+", g.replace(",", ""))
+    if not num or int(num.group(0)) > 30:
+        return False
+    if re.search(r"(?:영업일|시간|business\s+days|hours?)$", g.strip(), re.I):
+        return True
+    if re.search(r"(?:일|days?)$", g.strip(), re.I):
+        return not re.search(r"(?:월|년)\s*$", text[max(0, m.start() - 4):m.start()])
+    return False
+
+
+def blank_new_terms(text: str, contract_text: str, allowed_text: str = "") -> tuple[str, int]:
+    """원문·사용자 답변·계약서 메모(allowed_text)에 없는 상업조건 숫자를 [ ] 로. 절차 기한 제안값은 그대로 둔다."""
+    src = re.sub(r"\s+", "", contract_text) + "|" + re.sub(r"\s+", "", allowed_text or "")
     n = 0
 
     def rep(m: re.Match) -> str:
         nonlocal n
-        if re.sub(r"\s+", "", m.group(0)) in src:
+        if re.sub(r"\s+", "", m.group(0)) in src or _procedural_period(m, text):
             return m.group(0)
         n += 1
         return "[ ]"
     return _RX_TERM.sub(rep, text), n
 
 
+#: 수정 문구에 섞인 작업 지시 — 계약서에 그대로 들어가면 상대방에게 그대로 간다(2026-12-09 실사례: 제18조 ③ 끝에
+#: "※ 제2항 2문장은 다음과 같이 바꾼다: …" 가 계약 문구로 들어감).
+_RX_INSTR = re.compile(r"\s*※\s*(?P<ref>[^:：※]{0,40}?)\s*(?:은|는|을|를)?\s*다음과\s*같이\s*(?:바꾼다|바꿉니다|수정한다|변경한다|고친다)"
+                       r"\s*[:：]\s*(?P<new>.+)$", re.S)
+_RX_META = re.compile(r"※|다음과\s*같이\s*(?:바꾼다|바꿉니다|수정한다|변경한다|고친다)|\[\s*(?:수정|신설|삭제)\s*\]|→|⇒")
+
+
+def _sentences(text: str) -> list[str]:
+    out: list[str] = []
+    for line in str(text or "").splitlines():
+        for part in re.split(r"(?<=다\.)\s+|(?<=\.)\s+(?=[①-⑳\d(“\"가-힣])", line):
+            part = re.sub(r"^\s*(?:[①-⑳]|\d{1,2}(?=\s))\s*", "", part).strip()
+            if len(part) >= 15:
+                out.append(part)
+    return out
+
+
+def split_instructions(repl: str, contract_text: str) -> tuple[str, list[dict[str, str]]]:
+    """수정 문구 끝의 "※ (제N항 M문장)은 다음과 같이 바꾼다: X" 를 떼어, X 가 바꿀 원문 문장을 찾아 별도 수정으로 돌려준다.
+    반환: (본래 자리의 문구, [{"ref", "target", "replacement"}]). 바꿀 문장을 못 찾으면 target 을 비워 돌려준다(호출부가 보류)."""
+    import difflib
+
+    m = _RX_INSTR.search(repl or "")
+    if not m:
+        return repl, []
+    main = repl[:m.start()].rstrip()
+    new = m.group("new").strip()
+    best, score = "", 0.0
+    for sent in _sentences(contract_text):
+        r = difflib.SequenceMatcher(None, re.sub(r"\s+", "", sent), re.sub(r"\s+", "", new)).ratio()
+        if r > score:
+            best, score = sent, r
+    return main, [{"ref": m.group("ref").strip(), "target": best if score >= 0.6 else "", "replacement": new}]
+
+
+def has_meta_instruction(text: str) -> bool:
+    return bool(_RX_META.search(text or ""))
+
+
 _CAT = {"필수수정": "필수수정", "권장수정": "권장수정", "체결 전 확인": "체결 전 확인", "사업부 결정": "수용 가능한 위험"}
 
 
-def to_review(out: dict[str, Any], *, contract_text: str) -> ProtoResult:
+def _split_issue_instructions(issues: list[dict[str, Any]], contract_text: str) -> list[dict[str, Any]]:
+    """rewrite 안의 "※ … 다음과 같이 바꾼다: X" 를 떼어 같은 쟁점의 두 번째 수정(id+"b")으로 나눈다(절차 지침 원칙 12)."""
+    out: list[dict[str, Any]] = []
+    for it in issues or []:
+        rw = dict(it.get("rewrite") or {})
+        main, extra = split_instructions(_s(rw.get("replacement_text")), contract_text)
+        if not extra:
+            out.append(it)
+            continue
+        it = {**it, "rewrite": {**rw, "replacement_text": main}}
+        out.append(it)
+        for k, ex in enumerate(extra):
+            base = _s(it.get("clause_path"))
+            art = re.search(r"제\s*\d+\s*조(?:의\s*\d+)?", base)
+            ref = ex["ref"]
+            path = f"{art.group(0)} {ref}".strip() if art and not re.search(r"제\s*\d+\s*조", ref) else (ref or base)
+            out.append({**it, "id": f"{_s(it.get('id'))}{'b' if k == 0 else chr(99 + k)}", "clause_path": path,
+                        "quote": ex["target"] or _s(it.get("quote")),
+                        "rewrite": {"location": path, "target_text": ex["target"], "replacement_text": ex["replacement"]},
+                        "_split_unplaced": not ex["target"]})
+    return out
+
+
+def to_review(out: dict[str, Any], *, contract_text: str, allowed_text: str = "") -> ProtoResult:
     from runtime.review.direction_gate import _added_part, check_added_text, check_weakening, expand_labels
     from runtime.review.output_quality_gate import _in_source, source_key
 
@@ -480,7 +569,7 @@ def to_review(out: dict[str, Any], *, contract_text: str) -> ProtoResult:
     theirs = [x for x in expand_labels([_s(out.get("counterparty_label"))], contract_text) if x not in ours]
     crs: list[dict[str, Any]] = []
     dropped: list[dict[str, str]] = []
-    for n, it in enumerate(out.get("issues") or [], 1):
+    for n, it in enumerate(_split_issue_instructions(out.get("issues") or [], contract_text), 1):
         iid = _s(it.get("id")) or f"P{n}"
         q = _s(it.get("quote")).strip()
         if q and not _in_source(q, src):
@@ -492,6 +581,11 @@ def to_review(out: dict[str, Any], *, contract_text: str) -> ProtoResult:
         rw = it.get("rewrite") or {}
         target, repl = _s(rw.get("target_text")).strip(), _s(rw.get("replacement_text")).strip()
         ri: dict[str, Any] | None = None
+        if repl and (it.get("_split_unplaced") or has_meta_instruction(repl)):
+            # 바꿀 자리를 못 찾은 분리 수정, 또는 작업 지시가 남은 문구 — 계약서에 넣지 않는다(쟁점·조치는 남긴다)
+            dropped.append({"id": iid, "why": "수정 문구에 작업 지시가 섞였거나 바꿀 자리를 찾지 못함 — 법무가 문구 확정",
+                            "quote": repl[:80]})
+            repl = ""
         if repl:
             ok = not target or _in_source(target, src)
             compliance = _s(it.get("compliance_basis")).strip()
@@ -500,7 +594,7 @@ def to_review(out: dict[str, Any], *, contract_text: str) -> ProtoResult:
                 ok = not check_added_text(_added_part(target, repl), contract_text=contract_text, ours=ours, theirs=theirs)
                 ok = ok and not check_weakening(target, repl, ours=ours, theirs=theirs)
             if ok:
-                repl, n_blank = blank_new_terms(repl, contract_text)
+                repl, n_blank = blank_new_terms(repl, contract_text, allowed_text)
             if ok:
                 ri = {"edit_type": "replace" if target else "insert_after", "target_text": target,
                       "replacement_text": repl, "edit_location": _s(rw.get("location")) or _s(it.get("clause_path")),
@@ -516,13 +610,15 @@ def to_review(out: dict[str, Any], *, contract_text: str) -> ProtoResult:
             "clause_title": _s(it.get("clause_title")), "issue_title": _s(it.get("title")),
             "risk_tier": it.get("risk"), "severity": it.get("risk"), "review_category": _CAT.get(_s(it.get("action_type")), "권장수정"),
             "is_requested_clause_review": True,   # 제목·현재·위험·조치 문장을 잘라 쓰지 않고 그대로 싣는다
-            "brief_current": _s(it.get("current")), "brief_risk": _s(it.get("problem")), "brief_action": split_action(_s(it.get("action")))[0],
+            "brief_current": _s(it.get("current")), "brief_risk": _s(it.get("problem")), "brief_action": blank_new_terms(split_action(_s(it.get("action")))[0], contract_text, allowed_text)[0],
             "brief_checks": checks, "original_text": q, "problem": _s(it.get("problem")),
             "redline_instruction": ri, "suggested_rewrite": repl if ri else None,
             "has_rewrite_change": bool(ri), "is_prototype": True,
             "compliance_basis": _s(it.get("compliance_basis")).strip(),
             "fallback": split_action(_s(it.get("action")))[1],
             "counterparty_note": split_action(_s(it.get("action")))[2],
+            "benefit": action_parts(_s(it.get("action")))["benefit"],
+            "acceptance": action_parts(_s(it.get("action")))["acceptance"],
         })
     kept = {c["finding_id"] for c in crs}
     coverage = []

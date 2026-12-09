@@ -151,7 +151,10 @@ def build_maps(clauses: list[Any] | None, clause_results: list[dict[str, Any]] |
         repl = _ws(_strip_markers(_s(ri.get("replacement_text"))))
         if ri.get("edit_mode") == "new_paragraph" or (ri.get("edit_type") in ("insert_after", "new_clause") and not ri.get("target_text")):
             np = _new_path(_s(ri.get("new_paragraph_number")), _s(ri.get("edit_location")))
-            if np in orig and np == path:
+            # 기존 조항 안에 항을 신설하면 그 조항 끝에 덧붙인다 — 쟁점 경로(예: 제4조 ③)와 신설 위치(제5조 ⑧ 뒤)가
+            # 달라도 같다. 예전에는 경로가 다르면 조항 전체를 신설 문구로 덮어써 ①~⑦이 '삭제'된 것으로 오판했다
+            # (2026-12-09 실사례: 변경추적본은 정상인데 '근거 없는 우리 보호 축소'로 검증 미통과).
+            if np in rev:
                 rev[np] = _ws(rev[np] + " " + (repl or _ws(_strip_markers(_s(cr.get("suggested_rewrite"))))))
             else:
                 rev[np] = repl or _ws(_strip_markers(_s(cr.get("suggested_rewrite"))))

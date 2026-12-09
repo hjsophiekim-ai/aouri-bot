@@ -437,6 +437,17 @@ def _is_article_heading(text: str) -> bool:
                 or _RX_EN_ARTICLE_HEADING.match(text))
 
 
+#: 계약 본문이 끝나는 단락 — 맺음말("본 계약의 체결을 증명하기 위하여"), 날짜 줄, 서명란, 별첨·별지 제목.
+_RX_CLOSING = re.compile(
+    r"^\s*(?:본\s*계약의?\s*체결을\s*증명|이상과?\s*같이\s*계약|위\s*계약을\s*증명|IN\s+WITNESS\s+WHEREOF|"
+    r"\d{4}\s*년\s*\d{1,2}\s*월\s*\d{1,2}\s*일\s*$|“[^”]{1,12}”\s+“[^”]{1,12}”|사업자\s*등록\s*번호|"
+    r"\[?\s*별\s*첨\s*\d*\s*\]?\s*[^.。]{0,40}$|\[?\s*별\s*(?:지|표)\s*\d)", re.I)
+
+
+def _is_closing(text: str) -> bool:
+    return bool(_RX_CLOSING.match(text or ""))
+
+
 def _article_end(paras: list[ET.Element], art_index: dict[str, list[int]], art: str) -> int | None:
     """조의 마지막 내용 단락 인덱스."""
     host = art_index.get(str(art))
@@ -445,7 +456,9 @@ def _article_end(paras: list[ET.Element], art_index: dict[str, list[int]], art: 
     start = next((i for i in host if _is_article_heading(_para_text(paras[i]))), host[0])
     # 다음 조의 시작은 조 제목 단락으로만 본다 — 본문 속 "제9조 제3항에 따라" 같은 인용(방금 넣은 신설 항 포함)을
     # 다음 조로 보면 그 앞에서 조가 끝나, 뒤에 넣을 항이 앞서 넣은 항보다 먼저 들어간다(2026-10-21).
-    end = next((i for i in range(start + 1, len(paras)) if _is_article_heading(_para_text(paras[i]))),
+    # 맺음말·날짜·서명란·별첨도 조의 끝이다 — 마지막 조 뒤에 새 조를 넣을 때 서명란 뒤로 가지 않게(2026-12-09)
+    end = next((i for i in range(start + 1, len(paras))
+                if _is_article_heading(_para_text(paras[i])) or _is_closing(_para_text(paras[i]))),
                len(paras)) - 1
     while end > start and not _para_text(paras[end]).strip():
         end -= 1

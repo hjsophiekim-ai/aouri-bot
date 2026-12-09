@@ -69,6 +69,8 @@ class BriefItem:
     edits: list["AppendixEdit"] = field(default_factory=list)
     recommendation: str = ""  # 법무 권고안(상대방에 요구할 것)
     fallback: str = ""        # 상대방이 거절할 때의 대안 또는 현행 유지 이유
+    benefit: str = ""         # 받아들여지면 우리가 얻는 것(실익) — 2026-12-09 사내변호사 균형 검토
+    acceptance: str = ""      # 상대방 수용 가능성(높음/보통/낮음 — 이유)
     score: int = 0            # 잔존 위험 점수(결론의 '가장 큰 잔존 위험' 선정용)
     score_basis: list[str] = field(default_factory=list)
 
@@ -285,12 +287,27 @@ def _norm(s: str) -> str:
     return re.sub(r"[\s,]", "", _s(s))
 
 
+def _procedural_term(term: str, before: str, have: str) -> bool:
+    """절차 기한 제안값(통지·회신·삭제·반환 등 30 이하의 시간·영업일·일)이거나 원문·답변의 'N주' 와 같은 일수.
+    이런 값은 상대방과 정할 사업 조건이 아니다 — '미확정 조건(합의 전): 14일' 로 실어 메모의 '2주' 와 다른 값처럼
+    보이던 문제(2026-12-09)."""
+    m = re.match(r"^(\d{1,3})\s*(시간|영업일|일|days?|business\s+days|hours?)$", term.strip(), re.I)
+    if not m or re.search(r"월\s*$", before):
+        return False
+    n = int(m.group(1))
+    if m.group(2) == "일" and n % 7 == 0 and _norm(f"{n // 7}주") in have:
+        return True
+    return n <= 30
+
+
 def undecided_terms(new_text: str, *, contract_text: str, answers_text: str) -> list[str]:
     """수정 문구에 든 금액·기간·횟수 가운데 원문과 사용자 답변 어디에도 없는 것 — 임의로 채운 조건이다."""
     have = _norm(contract_text) + "|" + _norm(answers_text)
     out: list[str] = []
     for m in _RX_TERM.finditer(_s(new_text)):
         term = m.group(0).strip()
+        if _procedural_term(term, _s(new_text)[max(0, m.start() - 4):m.start()], have):
+            continue
         if _norm(term) and _norm(term) not in have and term not in out:
             out.append(term)
     t = _s(new_text)
@@ -301,7 +318,8 @@ def undecided_terms(new_text: str, *, contract_text: str, answers_text: str) -> 
         window = t[start:m.start()]
         if start > 0 and not t[start - 1].isspace() and " " in window:
             window = window.split(" ", 1)[1]
-        ctx = re.split(r"[,.]\s*", window)[-1].strip().lstrip("\"“”'")
+        # 따옴표 조각이 남으면 '광고주”는 [ ]영업일' 처럼 깨진 문장으로 보인다(2026-12-09) — 따옴표는 모두 뗀다
+        ctx = re.sub(r"[\"“”'‘’]", "", re.split(r"[,.]\s*", window)[-1]).strip()
         nxt = t[m.end():m.end() + 16]
         unit = nxt[:1] if re.match(r"[원일월년%회건주]", nxt[:1]) else ""
         if not unit:
@@ -642,6 +660,8 @@ def build_business_brief(
             limits=_end(_first(_s(full.get("legal_limits")), limit=400, keep_law=True)),
             recommendation=_end(_first(_s(full.get("recommendation")), limit=400, keep_law=True)),
             fallback=_end(_first(_s(full.get("fallback")), limit=400, keep_law=True)),
+            benefit=_end(_first(_s(full.get("benefit")), limit=300, keep_law=True)),
+            acceptance=_end(_first(_s(full.get("acceptance")), limit=200, keep_law=True)),
         )
         if (rq or full.get("is_cross_border_check")) and _s(full.get("brief_action")).strip():
             item.action = _end(_first(_s(full.get("brief_action")), limit=500, keep_law=True))
@@ -1379,13 +1399,20 @@ def brief_sections(b: BusinessBrief) -> list[tuple[str, list[tuple[str, str]]]]:
     for r in b.requests:
         # 요청 답은 쟁점 번호로 잇는다 — 내용은 아래 쟁점이 한 번만 설명한다(2~3쪽 목표)
         ans = f"→ {', '.join(r.items)}" if r.items else _two(r.answer)
-        s1.append(("m", f"요청 {r.index}. {r.request[:60]} {ans}"))
+        s1.append(("m", f"요청 {r.index}. {_clip(r.request, 80)} {ans}"))
     out.append(("1. 검토 결론", s1))
 
     must = [it for it in b.cards if _is_must_confirm(it)]
     must_ids = {id(it) for it in must}
+    # 상대방과 확정할 것 먼저, 사업부가 위험 감수 여부만 정하면 되는 것은 뒤에 따로 — '수용 가능한 위험' 이 '필수 확정'
+    # 한가운데 섞여 반드시 고쳐야 하는 것처럼 읽히던 문제(2026-12-09)
+    must = [it for it in must if it.action_type != "사업부 결정"] + [it for it in must if it.action_type == "사업부 결정"]
     s2: list[tuple[str, str]] = []
+    _dec_head = False
     for it in must:
+        if it.action_type == "사업부 결정" and not _dec_head:
+            s2.append(("m", "사업부가 정할 사항 — 고치지 않아도 체결할 수 있으나, 남는 위험을 감수할지 정해 주십시오."))
+            _dec_head = True
         where = ", ".join(c for c in it.clauses if c)
         # 쟁점 번호를 함께 적는다 — 번호는 모든 쟁점에 매기므로, 여기서 빼면 3절이 "쟁점 2 → 쟁점 4" 로 건너뛰어
         # 빠진 쟁점이 있는 것처럼 읽히고 1절의 "→ 쟁점 3" 참조가 가리킬 곳이 없다(2026-12-07).
@@ -1393,6 +1420,7 @@ def brief_sections(b: BusinessBrief) -> list[tuple[str, list[tuple[str, str]]]]:
         if it.action_type != "사업부 결정" and it.problem:
             s2.append(("p", f"위험: {_two(it.problem, 1)}"))
         s2.append(("k", f"정할 것: {_two(it.action, 1)}"))
+        _value_line(s2, it)
         _change_block(s2, it)
         _hold_line(s2, it)
     for d in b.decisions:
@@ -1404,8 +1432,15 @@ def brief_sections(b: BusinessBrief) -> list[tuple[str, list[tuple[str, str]]]]:
     out.append(("2. 체결 전 필수 확정 사항", s2))
 
     s3: list[tuple[str, str]] = []
+    # 쟁점이 많으면(12개 초과) LOW 는 카드로 펼치지 않고 끝에 한 줄씩 모은다 — 사업팀이 꼭 필요한 것부터 읽도록(2026-12-09)
+    _shown = [it for it in b.cards if id(it) not in must_ids and it.action_type not in ("사업부 결정", "현행 유지")]
+    _fold = len(b.cards) > 12
+    folded: list["BriefItem"] = []
     for it in b.cards:
         if id(it) in must_ids or it.action_type in ("사업부 결정", "현행 유지"):
+            continue
+        if _fold and it.risk == "LOW" and len(_shown) > 1:
+            folded.append(it)
             continue
         tags = " · ".join(x for x in (it.risk, it.action_type) if x)
         where = ", ".join(c for c in it.clauses if c)
@@ -1417,11 +1452,17 @@ def brief_sections(b: BusinessBrief) -> list[tuple[str, list[tuple[str, str]]]]:
             if cur or rsk:
                 s3.append(("p", " ".join(x for x in (cur, rsk) if x)))
         s3.append(("k", f"조치: {_two(it.action, n)}"))
+        _value_line(s3, it)
         if it.fallback and it.risk != "LOW":
             # 협상 양보안 — 상대방이 1안을 거절할 때 받아들일 최소선(2026-12-07, 협상 가능한 의견)
             s3.append(("m", f"양보안(상대가 거절하면): {_two(it.fallback, 1)}"))
         _change_block(s3, it)
         _hold_line(s3, it)
+    if folded:
+        s3.append(("h", "기타 정리 사항(낮음) — 변경추적본에 함께 반영, 협상 대상 아님"))
+        for it in folded:
+            where = ", ".join(c for c in it.clauses if c)
+            s3.append(("p", f"· {it.no} {it.title}" + (f" ({where})" if where else "")))
     if not s3:
         s3.append(("p", "그 밖에 고칠 조항은 없습니다."))
     out.append(("3. 쟁점별 요약 (위험도순)", s3))
@@ -1432,7 +1473,7 @@ def brief_sections(b: BusinessBrief) -> list[tuple[str, list[tuple[str, str]]]]:
     kept: list[set[str]] = []
     for c in [c for it in b.cards for c in it.checks] + list(b.general_checks):
         k = _check_key(c.what)
-        if k in seen or k in shown or _near_dup(c.what, kept):
+        if k in seen or k in shown or _near_dup(c.what, kept) or _empty_check(c.what):
             continue
         seen.add(k)
         kept.append(_bigrams(c.what))
@@ -1529,6 +1570,31 @@ def _compact_segments(segs: list[list[str]], keep: int = 30) -> list[list[str]]:
         else:
             out.append([op, tx[:keep] + " … " + tx[-keep:]])
     return out
+
+
+def _empty_check(what: str) -> bool:
+    """확인할 것이 없는 줄 — '없음', 검토 방식 설명('유형별 점검은 … 기준으로 했다'). 체크리스트에 '□ 없음' 이 실리던 문제(2026-12-09)."""
+    t = re.sub(r"\s+", " ", _s(what)).strip(" .·-")
+    return (not t or t in ("없음", "해당 없음", "없다", "N/A", "-")
+            or bool(re.search(r"(?:점검|검토)(?:은|는)\s.*기준으로\s*(?:했다|하였다|했습니다)$", t)))
+
+
+def _clip(text: str, n: int) -> str:
+    """n 자 안에서 낱말 경계로 자르고 '…' 을 붙인다 — "팝업 →" 처럼 중간에서 끊긴 요청 문장이 나가던 문제(2026-12-09)."""
+    t = re.sub(r"\s+", " ", _s(text)).strip()
+    if len(t) <= n:
+        return t
+    cut = t[:n]
+    sp = cut.rfind(" ")
+    return (cut[:sp] if sp > n * 0.6 else cut).rstrip(" ,·(") + "…"
+
+
+def _value_line(rows: list[tuple[str, str]], it: "BriefItem") -> None:
+    """실익·수용 가능성 한 줄 — 사업팀이 이 요구를 얼마나 밀어야 할지 정하는 근거(2026-12-09)."""
+    parts = [f"실익: {_two(it.benefit, 1)}" if it.benefit else "", f"수용 가능성: {_two(it.acceptance, 1)}" if it.acceptance else ""]
+    line = " / ".join(x for x in parts if x)
+    if line:
+        rows.append(("m", line))
 
 
 def _change_block(rows: list[tuple[str, str]], it: "BriefItem") -> None:
