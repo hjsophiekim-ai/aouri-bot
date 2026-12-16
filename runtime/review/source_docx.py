@@ -30,7 +30,7 @@ _RX_PARA_START = re.compile(
 )
 #: 조 제목 줄 — 굵게.
 _RX_HEADING = re.compile(r"^\s*(?:\d{1,2}\.\s+[A-Z가-힣][^.;:]{0,90}|(?:Article|Section)\s+\d{1,3}\b[^.;:]{0,90}|"
-                         r"제\s*\d+\s*조(?:\s*\([^)]{0,40}\))?|"
+                         r"제\s*\d+\s*조(?:\s*의\s*\d+)?(?:\s*[(\[【〔][^)\]】〕]{0,40}[)\]】〕])?|"
                          # 괄호 없는 짧은 조 제목("제4조 용역업무의 수행") — 본문과 한 단락으로 붙던 문제(2026-12-09)
                          r"제\s*\d+\s*조(?:\s*의\s*\d+)?\s+(?![에의을를은는와과및제이가])[가-힣A-Za-z·∙ ]{1,24}(?<![다함음])"
                          r")\s*$")
@@ -74,9 +74,28 @@ def _paragraphs(text: str) -> list[str]:
     return [re.sub(r"\s{2,}", " ", p).strip() for p in paras if p.strip()]
 
 
-def _p_xml(text: str, *, bold: bool = False) -> str:
-    rpr = "<w:rPr><w:b/></w:rPr>" if bold else ""
-    return (f'<w:p><w:pPr><w:spacing w:after="120"/></w:pPr><w:r>{rpr}'
+def _p_xml(text: str, *, bold: bool = False, lay: dict[str, Any] | None = None) -> str:
+    """lay: 원본 PDF 에서 읽은 배치(pdf_redline.pdf_layout) — 있으면 들여쓰기·크기·정렬을 원본에 맞춘다."""
+    ppr = '<w:spacing w:after="120"/>'
+    rpr = "<w:b/>" if bold else ""
+    if lay:
+        def tw(pt: float) -> int:
+            return int(round(float(pt) * 20))
+
+        ind = f'<w:ind w:left="{tw(lay.get("left", 0))}"'
+        if lay.get("hanging"):
+            ind += f' w:hanging="{tw(lay["hanging"])}"'
+        elif lay.get("first"):
+            ind += f' w:firstLine="{tw(lay["first"])}"'
+        ppr = '<w:spacing w:after="100" w:line="300" w:lineRule="auto"/>' + ind + "/>"
+        ppr += '<w:jc w:val="center"/>' if lay.get("center") else '<w:jc w:val="both"/>'
+        if lay.get("bold"):
+            rpr = "<w:b/>"
+        if lay.get("size"):
+            hs = int(round(float(lay["size"]) * 2))
+            rpr += f'<w:sz w:val="{hs}"/><w:szCs w:val="{hs}"/>'
+    rpr_xml = f"<w:rPr>{rpr}</w:rPr>" if rpr else ""
+    return (f'<w:p><w:pPr>{ppr}</w:pPr><w:r>{rpr_xml}'
             f'<w:t xml:space="preserve">{escape(text)}</w:t></w:r></w:p>')
 
 
@@ -107,12 +126,34 @@ _SETTINGS = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
              '<w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"/>')
 
 
-def build_docx_from_text(text: str, *, title: str = "", description: str = "") -> bytes:
-    body = "".join(_p_xml(p, bold=bool(_RX_HEADING.match(p))) for p in _paragraphs(text))
+def build_docx_from_text(text: str, *, title: str = "", description: str = "", pdf_bytes: bytes | None = None) -> bytes:
+    """pdf_bytes(원본 PDF)가 있으면 쪽 크기·여백·단락 들여쓰기·글자 크기·굵게·가운데 정렬을 원본에 맞춘다(2026-12-09)."""
+    paras = _paragraphs(text)
+    layout: dict[str, Any] = {}
+    if pdf_bytes:
+        try:
+            from runtime.review.pdf_redline import pdf_layout
+
+            layout = pdf_layout(pdf_bytes, paras)
+        except Exception:  # noqa: BLE001 — 배치를 못 읽어도 변환본은 만든다
+            layout = {}
+    lays = layout.get("paras") or [None] * len(paras)
+    body = "".join(_p_xml(p, bold=bool(_RX_HEADING.match(p)), lay=lays[i] if i < len(lays) else None)
+                   for i, p in enumerate(paras))
+    pg = layout.get("page")
+    if pg:
+        def tw(pt: float) -> int:
+            return int(round(float(pt) * 20))
+
+        sect = (f'<w:sectPr><w:pgSz w:w="{tw(pg["w"])}" w:h="{tw(pg["h"])}"/>'
+                f'<w:pgMar w:top="{tw(max(pg["top"] - 4, 36))}" w:right="{tw(max(pg["right"], 36))}" '
+                f'w:bottom="{tw(max(pg["bottom"] - 4, 36))}" w:left="{tw(max(pg["left"], 36))}"/></w:sectPr>')
+    else:
+        sect = ('<w:sectPr><w:pgSz w:w="11906" w:h="16838"/>'
+                '<w:pgMar w:top="1440" w:right="1200" w:bottom="1440" w:left="1200"/></w:sectPr>')
     doc = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
-           f'<w:body>{body}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/>'
-           '<w:pgMar w:top="1440" w:right="1200" w:bottom="1440" w:left="1200"/></w:sectPr></w:body></w:document>')
+           f'<w:body>{body}{sect}</w:body></w:document>')
     core = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
             '<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" '
             'xmlns:dc="http://purl.org/dc/elements/1.1/">'
@@ -179,7 +220,9 @@ def source_docx_for_session(doc: dict[str, Any]) -> SourceDocx | None:
     clauses = rr.get("original_clauses") or doc.get("original_clauses") or []
     notice = (f"이 문서는 원본 {kind.upper()} 에서 텍스트를 추출·검증해 만든 DOCX 변환본입니다. 변경내용 추적은 이 변환본을 "
               f"기준으로 적용했습니다 — {kind.upper()} 원본 자체에 적용한 것이 아닙니다. 서명본은 원본과 대조해 확정하십시오.")
-    data = build_docx_from_text(text, title=fname, description=notice)
+    pdf_b64 = doc.get("original_pdf_b64")
+    data = build_docx_from_text(text, title=fname, description=notice,
+                                pdf_bytes=base64.b64decode(pdf_b64) if pdf_b64 else None)
     ver = verify_conversion(data, clauses)
     if not ver["ok"]:
         notice += (" 변환본에서 원문을 확인하지 못한 조항: " + ", ".join(ver["missing"][:10])

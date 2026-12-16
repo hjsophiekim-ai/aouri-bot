@@ -67,25 +67,76 @@ def _norm_map(raw: str) -> tuple[str, list[int]]:
     return "".join(out), idx
 
 
+def _nospace_map(raw: str) -> tuple[str, list[int]]:
+    """공백을 모두 뺀 글자열(따옴표 정규화)과 각 글자의 원문 위치.
+
+    PDF 는 한국어 낱말 중간에서 줄을 바꾸는 일이 흔해("소" / "유권은") 추출·변환본에 낱말 안 공백("소 유권은")이 생긴다.
+    모델은 원문을 "소유권은" 으로 인용하므로, 공백을 한 칸으로 줄이는 대조로는 문장을 찾지 못해 수정이 보류됐다
+    (2026-12-09 매입거래 계약: 핵심 쟁점 4건이 '고칠 문장을 문서에서 찾지 못함').
+    """
+    out: list[str] = []
+    idx: list[int] = []
+    for i, ch in enumerate(raw.translate(_QUOTES)):
+        if ch.isspace():
+            continue
+        out.append(ch)
+        idx.append(i)
+    return "".join(out), idx
+
+
 def find_in_paragraph(para: ET.Element, target: str) -> list[tuple[int, int]]:
-    """target 이 단락 직계 run 글자에 나오는 [start, end) 원문 위치들(공백·따옴표 차이 무시)."""
+    """target 이 단락 직계 run 글자에 나오는 [start, end) 원문 위치들(공백·따옴표 차이 무시).
+
+    먼저 공백 묶음을 한 칸으로 본 대조, 없으면 공백을 모두 무시한 대조(PDF 줄바꿈으로 낱말 안에 생긴 공백)."""
     raw, _ = _spans(para)
-    norm, idx = _norm_map(raw)
-    t, _ = _norm_map(" ".join(str(target or "").split()))
-    t = t.strip()
-    if not t:
-        return []
-    out: list[tuple[int, int]] = []
-    start = 0
-    while True:
-        k = norm.find(t, start)
-        if k < 0:
-            break
-        s, e = idx[k], idx[k + len(t) - 1] + 1
-        if "\x00" not in raw[s:e]:
-            out.append((s, e))
-        start = k + 1
-    return out
+    for mapper, tnorm in ((_norm_map, lambda x: _norm_map(" ".join(str(x or "").split()))[0].strip()),
+                          (_nospace_map, lambda x: _nospace_map(str(x or ""))[0])):
+        norm, idx = mapper(raw)
+        t = tnorm(target)
+        if not t:
+            return []
+        out: list[tuple[int, int]] = []
+        start = 0
+        while True:
+            k = norm.find(t, start)
+            if k < 0:
+                break
+            s_, e_ = idx[k], idx[k + len(t) - 1] + 1
+            if "\x00" not in raw[s_:e_]:
+                out.append((s_, e_))
+            start = k + 1
+        if out:
+            return out
+    return []
+
+
+def respace(old: str, new: str) -> str:
+    """new 에서 old 와 글자가 같은 구간(공백 무시)은 old 의 띄어쓰기를 그대로 쓴다.
+
+    원문 "소 유권은"(PDF 줄바꿈 흔적)을 수정 문구 "소유권은" 으로 바꾸면 고치지도 않은 낱말에 변경 표시가 생긴다.
+    """
+    import difflib
+
+    on, oi = _nospace_map(old)
+    nn, ni = _nospace_map(new)
+    if not on or not nn or on == nn and old == new:
+        return new
+    sm = difflib.SequenceMatcher(None, on, nn, autojunk=False)
+    out: list[str] = []
+    npos = 0   # new 원문에서 다음에 쓸 위치
+    for tag, a0, a1, b0, b1 in sm.get_opcodes():
+        if tag == "equal" and a1 - a0 >= 2:
+            nb0 = ni[b0]
+            out.append(new[npos:nb0])                       # 앞 구간과 이 구간 사이 new 의 공백
+            out.append(old[oi[a0]:oi[a1 - 1] + 1])          # 같은 글자 — old 의 띄어쓰기 그대로
+            npos = ni[b1 - 1] + 1
+        else:
+            if b1 > b0:
+                out.append(new[npos:ni[b1 - 1] + 1])
+                npos = ni[b1 - 1] + 1
+    out.append(new[npos:])
+    res = "".join(out)
+    return res if _nospace_map(res)[0] == nn else new
 
 
 def _split_run(run: ET.Element, k: int) -> tuple[ET.Element, ET.Element]:
@@ -147,6 +198,7 @@ def splice_tracked(
 
     raw, _ = _spans(para)
     old = raw[start:end]
+    replacement = respace(old, replacement)
     segs = diff_segments(old, replacement)
     if not any(op != "=" for op, _ in segs):
         return None
@@ -219,14 +271,20 @@ def find_across_paragraphs(paras: list[ET.Element], target: str, *, max_span: in
     PDF 변환본의 제9.9조처럼 한 문장이 "…demand:" / "(a) …" 두 단락에 걸치면 한 단락 안에서는 찾을 수 없다
     (2026-11-03 Norden: 포괄 면책 축소 수정이 '위치 미확정' 으로 보류돼 변경추적본에 빠졌다). 단락 경계는 공백 하나로 본다.
     """
-    t, _ = _norm_map(" ".join(str(target or "").split()))
-    t = t.strip()
+    res = _find_across(paras, target, max_span=max_span, nospace=False)
+    return res if res else _find_across(paras, target, max_span=max_span, nospace=True)
+
+
+def _find_across(paras: list[ET.Element], target: str, *, max_span: int, nospace: bool
+                 ) -> list[list[tuple[ET.Element, int, int]]]:
+    mapper = _nospace_map if nospace else _norm_map
+    t = _nospace_map(str(target or ""))[0] if nospace else _norm_map(" ".join(str(target or "").split()))[0].strip()
     if not t:
         return []
     infos = []
     for p in paras:
         raw, _ = _spans(p)
-        norm, idx = _norm_map(raw)
+        norm, idx = mapper(raw)
         infos.append((p, raw, norm, idx))
     found: list[list[tuple[ET.Element, int, int]]] = []
     for i in range(len(infos)):
@@ -234,7 +292,7 @@ def find_across_paragraphs(paras: list[ET.Element], target: str, *, max_span: in
         bounds: list[tuple[int, int, int]] = []   # (정규화 결합 문자열 시작, 끝, 단락 번호)
         for j in range(i, min(len(infos), i + max_span)):
             norm = infos[j][2]
-            if joined and not joined.endswith(" ") and not norm.startswith(" "):
+            if not nospace and joined and not joined.endswith(" ") and not norm.startswith(" "):
                 joined += " "
             bounds.append((len(joined), len(joined) + len(norm), j))
             joined += norm
@@ -272,6 +330,7 @@ def split_replacement(olds: list[str], replacement: str) -> list[str]:
     from runtime.review.text_diff import diff_segments
 
     joined = " ".join(olds)
+    replacement = respace(joined, replacement)
     owner: list[int] = []
     for k, o in enumerate(olds):
         owner.extend([k] * len(o))
@@ -370,4 +429,4 @@ def flat(s: str) -> str:
 
 
 __all__ = ["anchor_comment", "coalesce", "find_across_paragraphs", "find_in_paragraph", "flat", "is_inserted_paragraph",
-           "paragraph_segments", "range_segments", "reject_text", "splice_tracked", "split_replacement"]
+           "paragraph_segments", "range_segments", "reject_text", "respace", "splice_tracked", "split_replacement"]

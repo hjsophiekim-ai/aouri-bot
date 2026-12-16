@@ -100,4 +100,7 @@ class AnthropicProvider:
                 output_tokens=int(out) if out is not None else None,
                 total_tokens=None,
             )
+        if isinstance(usage_obj, dict):
+            from runtime.ai.usage_log import record as _record_usage
+            _record_usage(provider="anthropic", model=str(obj.get("model") or model), usage=usage_obj)
         return AIResponse(content=content, usage=usage, raw=obj if isinstance(obj, dict) else None)

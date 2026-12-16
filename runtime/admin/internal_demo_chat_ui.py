@@ -399,6 +399,7 @@ INTERNAL_DEMO_CHAT_HTML = """<!doctype html>
                 <div class="row" style="gap:8px;">
                   <button class="btn btnPrimary" id="btnCsRedline" onclick="downloadTracked('redline')">변경추적본 다운로드</button>
                   <button class="btn btnPrimary" id="btnCsClean" onclick="downloadTracked('clean')">클린본 다운로드</button>
+                  <button class="btn btnPrimary" id="btnCsPdf" onclick="downloadTracked('pdf')">원본 양식 변경표시본(.pdf)</button>
                 </div>
                 <div id="csWarns"></div>
               </div>
@@ -460,6 +461,7 @@ INTERNAL_DEMO_CHAT_HTML = """<!doctype html>
               <button class="btn btnPrimary" id="btnConfirmRevision" onclick="confirmRevision('docx', 'brief')">검토의견서(.docx)</button>
               <button class="btn btnPrimary" id="btnConfirmRevisionPdf" onclick="confirmRevision('pdf', 'brief')">검토의견서(.pdf)</button>
               <button class="btn btnPrimary" id="btnTrackedDocx" onclick="downloadTracked('redline')">계약서 변경추적본(.docx)</button>
+              <button class="btn btnPrimary" id="btnTrackedPdf" onclick="downloadTracked('pdf')" title="PDF 로 받은 계약서: 원본 PDF 양식 그대로 삭제·추가·메모를 표시">원본 양식 변경표시본(.pdf)</button>
               <button class="btn btnSecondary" id="btnCleanDocx" onclick="downloadTracked('clean')">계약서 클린본(.docx)</button>
               <button class="btn btnSecondary" id="btnConfirmDraft" onclick="confirmDraft()">초안 작성 확정</button>
             </div>
@@ -2013,12 +2015,13 @@ INTERNAL_DEMO_CHAT_HTML = """<!doctype html>
     // [계약서 변경추적본·클린본, 2026-11-02] 원본 DOCX(또는 PDF 를 검증해 만든 DOCX 변환본)에 같은 수정안을 넣은 파일.
     async function downloadTracked(kind) {
       const clean = (kind === 'clean');
-      const label = clean ? '클린본' : '변경추적본';
+      const isPdf = (kind === 'pdf');
+      const label = clean ? '클린본' : (isPdf ? '원본 양식 변경표시본' : '변경추적본');
       const note = document.getElementById('confirmNote');
       if (!ctx.session_id) { note.innerText = '세션이 없어 계약서 파일을 만들 수 없습니다.'; return; }
       note.innerText = label + '을 만드는 중입니다...';
       try {
-        const res = await fetch(clean ? '/api/revision/download_clean' : '/api/revision/download_redline', {
+        const res = await fetch(clean ? '/api/revision/download_clean' : (isPdf ? '/api/revision/download_redline_pdf' : '/api/revision/download_redline'), {
           method: 'POST', headers: {'Content-Type': 'application/json; charset=utf-8'},
           body: JSON.stringify({ session_id: ctx.session_id })
         });
@@ -2031,7 +2034,7 @@ INTERNAL_DEMO_CHAT_HTML = """<!doctype html>
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
-        a.download = clean ? 'contract_clean.docx' : 'contract_tracked_changes.docx';
+        a.download = clean ? 'contract_clean.docx' : (isPdf ? 'contract_tracked_changes.pdf' : 'contract_tracked_changes.docx');
         a.click();
         setTimeout(() => URL.revokeObjectURL(url), 2000);
         note.innerText = label + ' 다운로드를 시작했어요.';

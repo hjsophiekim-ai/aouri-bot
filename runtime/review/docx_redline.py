@@ -55,6 +55,20 @@ def _strip_internal(text: str) -> str:
     return re.sub(r"\s{2,}", " ", _RX_CLIENT_STATEMENT.sub(" ", str(text or ""))).strip()
 
 
+def memo_path(cr: dict[str, Any]) -> str:
+    """메모 머리의 조항 표시 — 실제로 고친 자리(edit_location).
+
+    쟁점 표시(display_path)가 여러 조를 묶으면("제8조의2 ⑤ / 제8조의3 ① / 제9조 ③") 상대방은 세 조가 모두 고쳐진
+    것으로 읽는데 실제 수정은 한 자리뿐이었다(2026-12-09 매입거래 계약)."""
+    disp = str(cr.get("display_path") or "").strip()
+    ri = cr.get("redline_instruction") if isinstance(cr.get("redline_instruction"), dict) else {}
+    loc = str(ri.get("edit_location") or "").strip()
+    m = re.match(r"\s*(제\s*\d+\s*조(?:\s*의\s*\d+)?(?:\s*[①-⑳](?:\s*[①-⑳])*)?(?:\s*\d+\s*호)?)", loc)
+    if not m or "/" not in disp:
+        return disp
+    return re.sub(r"\s+", " ", m.group(1)).strip()
+
+
 def comment_text(cr: dict[str, Any]) -> str:
     """메모 — 수정 이유 / 우리 회사에 생길 위험 / 미확정 조건. 짧게, 확정되지 않은 법률 판단은 단정하지 않는다."""
     def one(*keys: str, limit: int = 260) -> str:
@@ -73,12 +87,12 @@ def comment_text(cr: dict[str, Any]) -> str:
     if note:
         # 상대방에게 보낼 수 있는 메모(2026-12-07). 변경추적본은 사업팀이 상대방에게 그대로 보내는 파일이다 —
         # 등급·"우리 회사 위험"·"법무 승인 필요"·의뢰인 진술 같은 내부 판단은 싣지 않고 검토의견서에만 둔다.
-        lines = [f"[수정 요청] {str(cr.get('display_path') or '').strip()}".strip(), f"사유: {note}"]
+        lines = [f"[수정 요청] {memo_path(cr)}".strip(), f"사유: {note}"]
         if und0:
             lines.append("협의할 조건: " + "; ".join(dict.fromkeys(und0)))
         return "\n".join(lines)
     risk = str(cr.get("risk_tier") or "MEDIUM").upper()
-    head = f"[{risk} · {action_class(cr)}] {str(cr.get('display_path') or '').strip()}".strip()
+    head = f"[{risk} · {action_class(cr)}] {memo_path(cr)}".strip()
     reason = _strip_internal(one("brief_action", "rewrite_reason", "problem"))
     harm = _strip_internal(one("brief_risk", "our_company_risk", "worst_case_scenario"))
     und = [str(u).split(" — ")[0].strip() for u in cr.get("undecided_terms") or [] if str(u).strip()]

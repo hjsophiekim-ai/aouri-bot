@@ -56,7 +56,9 @@ def _ws(s: str) -> str:
 def sentences(text: str) -> list[str]:
     """문장 단위 — ';' 와 '(a)' 같은 열거는 한 문장 안에 둔다(열거 항목은 앞 문장의 조건이다)."""
     t = _ws(text)
-    parts = re.split(r"(?<=[.。])\s+(?=[A-Z(\"“가-힣\[])", t)
+    # 국문 항 번호를 마침표 없이 쓰는 계약("…책임을 진다. 3 일룸의 귀책사유로 …")은 숫자 앞에서도 나눈다 — 안 나누면
+    # 다음 항의 귀책 원인이 앞 항 책임 문장에 붙어 책임 방향을 잘못 읽는다(2026-12-10 실측: 라운지 운영계약 제10조)
+    parts = re.split(r"(?<=[.。])\s+(?=[A-Z(\"“가-힣\[])|(?<=다\.)\s+(?=\d{1,2}\s+[가-힣“\"])", t)
     return [p.strip() for p in parts if len(p.strip()) > 3]
 
 
@@ -207,7 +209,9 @@ _RX_PRECEDENCE = re.compile(r"subject\s+to|notwithstanding|without\s+prejudice\s
 
 
 #: 국문 사용인 사슬 — "임차인의 고용인의 고의", "을의 임직원 등의 과실" (선택)
-_KO_EMP = r"(?:(?:임직원|고용인|직원|사용인|대리인|피용자|이행보조자|하수급인|수급인)(?:\s*등)?\s*의\s*)?"
+#: 당사자와 귀책 사이의 사람 열거 — "임차인의 사용인, 고객 및 방문자의 고의"(2026-12-10: 열거가 끼면 귀책 원인을 놓쳤다)
+_KO_PERSON = r"(?:임직원|고용인|직원|사용인|대리인|피용자|이행보조자|하수급인|수급인|고객|방문자|방문객|관계자|거래처|전차인)"
+_KO_EMP = rf"(?:{_KO_PERSON}(?:\s*(?:,|및|또는|이나|나|·)\s*{_KO_PERSON})*(?:\s*등)?\s*의\s*)?"
 
 _RX_CAUSE_LINK = re.compile(r"(?:arising|resulting)\s+(?:out\s+of|from)|caused\s+by|attributable\s+to|due\s+to|as\s+a\s+result\s+of"
                             r"|(?:으)?로\s*인(?:한|하여|해)|에\s*기인", re.I)
@@ -224,7 +228,21 @@ def _causes_in(seg: str, parties: Parties) -> dict[str, set[str]]:
     return out
 
 
+#: 국문 예외는 원인이 표지 앞에 온다 — "갑은 갑의 고의 또는 과실에 의한 경우를 제외하고 … 책임을 지지 아니한다",
+#: "갑의 고의, 과실에 의하지 않는 한 … 배상 책임을 지지 아니한다"(2026-12-10: 면책 축소를 '상대방 책임 없음' 으로 읽음)
+_RX_EXCEPT_KO_PRE = re.compile(r"(?:에\s*의한|으로\s*인한|로\s*인한|에\s*기인한)?\s*경우(?:를|는|은)?\s*제외하고"
+                               r"|에\s*의하지\s*(?:않는|아니하는)\s*한|에\s*의하지\s*아니하고는")
+
+
 def _split_except(sentence: str) -> tuple[str, str]:
+    k = _RX_EXCEPT_KO_PRE.search(sentence)
+    if k:
+        topic = None
+        for t in re.finditer(r"[가-힣A-Za-z”\"’']\s*(?:은|는)\s", sentence[:k.start()]):
+            topic = t
+            break
+        cut = topic.end() if topic else 0
+        return sentence[:cut] + sentence[k.end():], sentence[cut:k.start()]
     m = _RX_EXCEPT.search(sentence)
     if not m:
         return sentence, ""

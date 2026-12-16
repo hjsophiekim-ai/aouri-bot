@@ -133,6 +133,21 @@ def _original_map(clauses: list[Any] | None) -> dict[str, str]:
     return out
 
 
+def _respace_target(text: str, tgt: str) -> str:
+    """원문(text) 안에서 공백만 다른 tgt 자리를 tgt 그대로의 띄어쓰기로 바꾼다 — 이후 문자열 교체가 맞도록."""
+    nt = re.sub(r"\s+", "", tgt)
+    pos, src = [], []
+    for i, ch in enumerate(text):
+        if not ch.isspace():
+            pos.append(i)
+            src.append(ch)
+    k = "".join(src).find(nt)
+    if k < 0 or not nt:
+        return text
+    a, b = pos[k], pos[k + len(nt) - 1] + 1
+    return text[:a] + tgt + text[b:]
+
+
 def build_maps(clauses: list[Any] | None, clause_results: list[dict[str, Any]] | None
                ) -> tuple[dict[str, str], dict[str, str], dict[str, list[dict[str, Any]]]]:
     """(수정 전, 수정 후, {조항: [그 조항을 바꾼 finding]}) — 변경추적본·클린본에 들어가는 것과 같은 수정안만."""
@@ -155,7 +170,11 @@ def build_maps(clauses: list[Any] | None, clause_results: list[dict[str, Any]] |
             # 달라도 같다. 예전에는 경로가 다르면 조항 전체를 신설 문구로 덮어써 ①~⑦이 '삭제'된 것으로 오판했다
             # (2026-12-09 실사례: 변경추적본은 정상인데 '근거 없는 우리 보호 축소'로 검증 미통과).
             if np in rev:
-                rev[np] = _ws(rev[np] + " " + (repl or _ws(_strip_markers(_s(cr.get("suggested_rewrite"))))))
+                # 원문 끝이 마침표 없이 끝나면(호 목록 "3.… 설치행위") 새 문장이 원문 마지막 문장에 붙어 한 문장으로 읽힌다 —
+                # 원문 단서("임대인은 … 할 수 있다")와 새 문장이 합쳐져 '상대방 권리 신설' 로 오판했다(2026-12-10). 문장 경계를 둔다.
+                base = rev[np].rstrip()
+                sep = " " if not base or re.search(r"[.。!?]$", base) else ". "
+                rev[np] = _ws(base + sep + (repl or _ws(_strip_markers(_s(cr.get("suggested_rewrite"))))))
             else:
                 rev[np] = repl or _ws(_strip_markers(_s(cr.get("suggested_rewrite"))))
             owners.setdefault(np, []).append(cr)
@@ -165,6 +184,12 @@ def build_maps(clauses: list[Any] | None, clause_results: list[dict[str, Any]] |
             # 표시 경로("제8조 ①")가 원문 조항 경로("제8조 제1항")와 다르면 대상 문장이 든 원문 조항을 찾는다 — 못 찾으면
             # 원문이 빈 '새 경로' 로 보아 교체 문구 전체를 신설로 읽었다(2026-12-04 시뮬: 기존 한도 교체를 한도 신설로 판정)
             hit = [p for p, t in rev.items() if tgt in t]
+            if not hit:
+                # PDF 원문은 낱말 중간이 끊겨 있다("채권보전으 로") — 공백을 무시하고 다시 찾는다(2026-12-10)
+                nt = re.sub(r"\s+", "", tgt)
+                hit = [p for p, t in rev.items() if nt and nt in re.sub(r"\s+", "", t)]
+                if len(hit) == 1:
+                    rev[hit[0]] = _respace_target(rev[hit[0]], tgt)
             if len(hit) == 1:
                 path = hit[0]
         if tgt and path in rev and tgt in rev[path]:
@@ -446,20 +471,23 @@ def _table(texts: dict[str, str], parties: Parties, side: str) -> tuple[dict[str
 
 
 def _sent_diff(o: str, r: str) -> tuple[list[str], list[str]]:
-    """(수정 전에만 있는 문장, 수정 후에만 있는 문장) — 3-gram 겹침으로 같은 문장을 가린다."""
+    """(수정 전에만 있는 문장, 수정 후에만 있는 문장) — 공백을 뺀 글자 4-gram 겹침으로 같은 문장을 가린다.
+    PDF 에서 뽑은 원문은 낱말 중간이 끊겨("증 설", "채권보전으 로") 낱말 단위로 비교하면 같은 문장이 새 문장으로
+    읽혔다(2026-12-10 실측: 원문 단서 문장이 '상대방 권리 신설' 로 판정)."""
     so, sr = sentences(o), sentences(r)
+    flat = lambda t: re.sub(r"[\s\W_]+", "", _s(t).lower())  # noqa: E731
+    fo, fr = flat(o), flat(r)
 
     def sim(a: str, b: str) -> float:
-        wa = re.findall(r"\w+", a.lower())
-        wb = re.findall(r"\w+", b.lower())
-        if not wa or not wb:
+        ga, gb = _grams(a), _grams(b)
+        if not ga or not gb:
             return 0.0
-        ga = {" ".join(wa[i:i + 3]) for i in range(max(1, len(wa) - 2))}
-        gb = {" ".join(wb[i:i + 3]) for i in range(max(1, len(wb) - 2))}
         return len(ga & gb) / max(1, len(ga))
 
-    removed = [s for s in so if not any(sim(s, x) >= 0.8 and sim(x, s) >= 0.8 for x in sr)]
-    added = [s for s in sr if not any(sim(s, x) >= 0.8 and sim(x, s) >= 0.8 for x in so)]
+    removed = [s for s in so if not (flat(s) and flat(s) in fr)
+               and not any(sim(s, x) >= 0.8 and sim(x, s) >= 0.8 for x in sr)]
+    added = [s for s in sr if not (flat(s) and flat(s) in fo)
+             and not any(sim(s, x) >= 0.8 and sim(x, s) >= 0.8 for x in so)]
     return removed, added
 
 
@@ -494,6 +522,31 @@ _RX_LIMITING = re.compile(r"한하여|한해|한정|경우에만|에\s*대해서
 
 def _kept(sentence: str, revised_clause: str) -> bool:
     return _containment(sentence, revised_clause) >= 0.75
+
+
+_COST_STOP = {"비용", "부담", "따른", "따라", "한다", "하며", "본다", "모든", "일체", "임차", "임대", "당사", "상대"}
+
+
+def _same_cost_subject(new: str, old: str) -> bool:
+    """두 비용 문장이 같은 비용 대상을 말하는가 — 국문은 낱말 앞 두 글자("설정 및 말소 비용" ↔ "근저당권 설정 및 해지에 따른 비용").
+    짧은 문장은 글자 겹침 비율이 낮아 재작성을 새 부담으로 읽었다(2026-12-10 실측)."""
+    def keys(t: str) -> set[str]:
+        return {w[:2] for w in re.findall(r"[가-힣]{2,}", t or "") if w[:2] not in _COST_STOP} \
+            | {w.lower() for w in re.findall(r"[A-Za-z]{4,}", t or "")
+               if w.lower() not in {"costs", "cost", "expenses", "shall", "bear", "borne", "with", "from", "such"}}
+    if not (re.search(r"비용|costs?|expenses?", new, re.I) and re.search(r"비용|costs?|expenses?", old, re.I)):
+        return False
+    return bool(keys(new) & keys(old))
+
+
+def _unconditional_ours(text: str, parties: Parties) -> bool:
+    """우리가 원인을 가리지 않고 배상·지급하는 문장이 있는가."""
+    try:
+        rules, _ = parse_liability("x", text or "", parties)
+    except Exception:  # noqa: BLE001
+        return False
+    return any(r.obligor == "ours" and not r.negative and not r.limited
+               and not (r.causes.get("ours") or r.causes.get("theirs")) for r in rules)
 
 
 def effect_rows(original: dict[str, str], revised: dict[str, str], parties: Parties) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -531,6 +584,11 @@ def effect_rows(original: dict[str, str], revised: dict[str, str], parties: Part
                 moves["their_down"].append(k)
             elif ta_ == LIABLE and tb_ != LIABLE:
                 moves["their_up"].append(k)
+        if moves["our_up"] and _unconditional_ours(o, parties) and not _unconditional_ours(r, parties):
+            # 원문에 원인을 가리지 않는 우리 배상·지급 문장이 있었고, 수정은 그것을 특정 귀책("고의 또는 중대한 위반")으로 좁혔다 —
+            # 원문은 원인 불문이라 상황표에 '정함 없음' 으로 잡혀 '새 책임' 처럼 보일 뿐 실제로는 축소다(2026-12-10 실측: 위약벌 한정)
+            eff.append("우리 책임 조건 한정(축소)")
+            moves["our_up"] = []
         labels = lambda ks: ", ".join(SCENARIO_LABEL[k] for k in ks)  # noqa: E731
         for key, text in (("our_up", "우리 책임 증가"), ("our_down", "우리 책임 감소"), ("their_down", "상대방 책임 감소"),
                           ("their_up", "상대방 책임 증가")):
@@ -600,6 +658,21 @@ def effect_rows(original: dict[str, str], revised: dict[str, str], parties: Part
                 n_new, n_all = _amounts(s), _amounts(all_orig)
                 if _same_consideration(s, all_orig) and not (n_new and n_all and max(n_new) > max(n_all)):
                     eff.append("기존 대금의 지급 조건 구체화")
+                    continue
+                # 지운 문장이 이미 우리에게 같은 비용을 조건 없이 지웠고("반환 비용 부담의 주체는 입점사로 한다"), 새 문장은 그 부담을
+                # 특정 경우로 좁힌다("입점사의 요청에 따른 반환 비용은 입점사가 부담") — 새 부담이 아니라 축소다(2026-12-09 실측)
+                if re.search(r"비용|costs?|expenses?", s, re.I) \
+                        and re.search(r"경우|따른|따라|한하여|한해|요청|귀책|사유로|at\s+the\s+request|caused\s+by|attributable", s, re.I) \
+                        and any(re.search(r"비용|costs?|expenses?", x, re.I) and re.search(r"부담|주체|bear|borne|pay", x, re.I)
+                                and parties.rx_ours.search(x) and not re.search(r"경우|따른|한하여|요청|귀책|if\s|where\s", x, re.I)
+                                for x in removed):
+                    eff.append("우리 비용 부담 범위 축소(조건부)")
+                    continue
+                # 지운 문장에 같은 비용을 우리가 이미 부담하고 있었다("근저당권 설정 및 해지에 따른 비용은 임차인이 부담키로 한다")
+                # — 문장을 다시 쓴 것이지 새 부담이 아니다(2026-12-10 실측)
+                if any((_containment(s, x) >= 0.6 or _same_cost_subject(s, x))
+                       and re.search(r"부담|bear|borne|pay", x, re.I) and parties.rx_ours.search(x) for x in removed):
+                    eff.append("기존 비용 부담 문장 재작성")
                     continue
                 eff.append("우리 지급·비용 부담 추가")
                 cand("OUR_PAYMENT_UP", p, f"{p}: 수정으로 우리 지급·비용 부담 문장이 새로 생김 — '{s[:160]}'", sentence=s)

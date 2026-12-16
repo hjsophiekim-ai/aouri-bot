@@ -53,6 +53,9 @@ class OpenAICompatibleHttpProvider:
                 output_tokens=int(usage_obj.get("completion_tokens")) if usage_obj.get("completion_tokens") is not None else None,
                 total_tokens=int(usage_obj.get("total_tokens")) if usage_obj.get("total_tokens") is not None else None,
             )
+            from runtime.ai.usage_log import record as _record_usage
+            _record_usage(provider="openai", model=str(obj.get("model") or self._model if hasattr(self, "_model") else ""),
+                          usage={"input_tokens": usage_obj.get("prompt_tokens"), "output_tokens": usage_obj.get("completion_tokens")})
         return AIResponse(content=content, usage=usage, raw=obj if isinstance(obj, dict) else None)
 
 

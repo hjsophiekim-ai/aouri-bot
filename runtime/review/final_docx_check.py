@@ -29,7 +29,8 @@ from runtime.review import deal_flow as _df
 _RX_ART_HEAD = re.compile(r"^\s*제\s*(\d+)\s*조(?:\s*의\s*(\d+))?(?=[\s(（]|$)")
 NOT_REFLECTED = "제안만 있음·파일 미반영"
 #: 시스템이 문서 첫머리에 붙이는 안내 단락 — 계약 본문이 아니다
-_RX_SYSTEM_BANNER = re.compile(r"^\s*\[(?:검증\s*미통과\s*초안|협상\s*초안[^\]]*)\]|^\s*(?:UNVERIFIED DRAFT|DRAFT FOR NEGOTIATION)")
+_RX_SYSTEM_BANNER = re.compile(r"^\s*\[(?:검증\s*미통과\s*초안|법무\s*추가\s*검토\s*가능\s*초안|협상\s*초안[^\]]*)\]"
+                               r"|^\s*(?:UNVERIFIED DRAFT|DRAFT FOR NEGOTIATION)")
 _RX_LEAD_NO = re.compile(r"^\s*(?:\(\d+\)|[①-⑳]|\d+(?:\.\d+)*\.?(?=\s))\s*")
 _RX_SUB = re.compile(r"^\s*(\d+)\.(\d+)\s")
 #: 날짜 줄로 시작하는 서명란, (인)·서명 또는 날인·귀중 — 계약서 곳곳에서 같은 문장으로 되풀이되는 것이 정상이다.
@@ -43,6 +44,14 @@ _RX_INTERNAL = re.compile(r"\[(?:추가\s*권고|HIGH|MEDIUM|LOW|필수수정|�
 
 def _s(v: Any) -> str:
     return str(v or "").strip()
+
+
+_QUOTES_CMP = str.maketrans({"“": '"', "”": '"', "‘": "'", "’": "'", "＂": '"', "ㆍ": "·"})
+
+
+def _canon_cmp(v: Any) -> str:
+    """대조용 — 공백을 모두 빼고 굽은·곧은 따옴표를 같게 본다(PDF 원문은 곧은 따옴표, 수정 문구는 굽은 따옴표인 경우)."""
+    return re.sub(r"\s+", "", str(v or "").translate(_QUOTES_CMP))
 
 
 def _ws(v: Any) -> str:
@@ -149,6 +158,10 @@ def check_docx(accepted: list[str], original: list[str], *, labels: list[str], l
                 probs.append({"code": "BAD_REF", "where": "", "detail": f"없는 조 참조 '제{m.group(1)}조': {p[:60]}", "token": p})
         for m in re.finditer(r"(?<![\d.])(\d+)\.(\d+)(?=에|의|에\s*따른|\s*또는|\s*및|\s*이하|\)|,)", p):
             no = f"{m.group(1)}.{m.group(2)}"
+            # 날짜("2027.12", "(26.1-26.12)")는 항 번호가 아니다(2026-12-10: 운영 기간 표기가 '없는 항 참조' 로 잡혀 모든 문구 보류)
+            if len(m.group(1)) == 4 or re.search(r"[-~]\s*$", p[:m.start()]) \
+                    or re.match(r"\s*[-~]\s*\d+\.\d+", p[m.end():]):
+                continue
             if no not in a_nos and a_nos:
                 probs.append({"code": "BAD_REF", "where": "", "detail": f"없는 항 참조 '{no}': {p[:60]}", "token": p})
         body = _RX_SUB.sub("", p)
@@ -163,6 +176,8 @@ def check_docx(accepted: list[str], original: list[str], *, labels: list[str], l
 
     # 단락 머리 번호((1)·①·1.)는 Word 자동 번호로 들어가 본문 글자에 없을 수 있다 — 번호를 떼고 대조한다
     flat_acc = _ws(" ".join(_RX_LEAD_NO.sub("", p) for p in accepted))
+    # 공백을 모두 뺀 대조 — PDF 변환본은 낱말 안 줄바꿈 공백("소 유권")을 원문 그대로 두고 수정 문구를 넣는다(docx_splice.respace)
+    nospace_acc = _canon_cmp(flat_acc)
     seen: set[int] = set()
     for cr in list(live) + list(shown or []):
         if id(cr) in seen:
@@ -170,7 +185,8 @@ def check_docx(accepted: list[str], original: list[str], *, labels: list[str], l
         seen.add(id(cr))
         rep = _strip_display_markers(_proposal_text(cr))
         for line in [ln for ln in rep.split("\n") if len(ln.strip()) >= 15]:
-            if _ws(_RX_LEAD_NO.sub("", line)) not in flat_acc:
+            _ln = _ws(_RX_LEAD_NO.sub("", line))
+            if _ln not in flat_acc and _canon_cmp(_ln) not in nospace_acc:
                 probs.append({"code": "NOT_IN_DOCX", "where": _s(cr.get("display_path")),
                               "detail": f"검토서 수정 문구가 수정본에 없음: {line[:60]}", "token": line, "owner": _s(cr.get("clause_id"))})
                 break

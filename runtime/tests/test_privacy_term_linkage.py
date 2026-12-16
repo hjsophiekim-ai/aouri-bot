@@ -475,7 +475,8 @@ class EndToEndFilesTest(unittest.TestCase):
             self.assertEqual(code, 409)
             self.assertIn("최종본 출력 차단", body["error"])
             red = _post(self.srv.base + "/api/revision/download_redline", {"session_id": self.meal["sid"]}, raw=True)
-            self.assertIn("검증 미통과 초안", accepted(red)[0])
+            self.assertIn("법무 추가 검토 가능 초안", accepted(red)[0])
+            self.assertNotIn("검증 미통과", accepted(red)[0])   # 잘못된 검토처럼 읽히는 표현은 문서에 싣지 않는다
         finally:
             save_session(doc)   # 원래 결과로 되돌린다
 

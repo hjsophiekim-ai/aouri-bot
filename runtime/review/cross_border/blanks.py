@@ -328,7 +328,9 @@ def detect_blanks(text: str) -> tuple[list[Blank], list[NegotiableValue]]:
 
 def _execution_item(label: str, line: str) -> str:
     s = f"{label} {line}"
-    if re.search(r"체결일|Date\s+of\s+Execution|일자|\bDate\b", s, re.I):
+    if re.search(r"체결일|Date\s+of\s+Execution|일자|\bDate\b", s, re.I) \
+            or re.match(r"\s*(?:20\d{0,2}|\[[^\]]{0,4}\])\s*(?:\[[^\]]{0,4}\])?\s*[.년]\s*\S{0,6}\s*[.월]", line):
+        # "202[*]. [*]. [*]." 처럼 날짜 꼴만 있는 서명란 줄도 체결일이다 — '기재 사항' 으로 나가던 문제(2026-12-09)
         return "체결일"
     if re.search(r"대표자|Representative", s, re.I):
         return "대표자 성명"
@@ -336,4 +338,4 @@ def _execution_item(label: str, line: str) -> str:
         return "서명"
     if re.search(r"성명|Name|직책|Title", s, re.I):
         return "서명권자 성명·직책"
-    return label or "기재 사항"
+    return label or "서명란 공란"

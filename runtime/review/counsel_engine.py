@@ -144,7 +144,10 @@ def current_stage() -> str:
 def _challenge_focus(review_focus: str, out: dict[str, Any]) -> str:
     """시니어 재검토 지시 — 첫 검토가 '유지'로 넘긴 조를 반대 입장에서 다시 본다(같은 절차·같은 출력 형식)."""
     kept = [str(r.get("clause_path") or "") for r in out.get("clause_sweep") or [] if str(r.get("verdict")) == "유지"]
-    found = [f"- {i.get('clause_path')}: {i.get('title')}" for i in out.get("issues") or []]
+    found = [f"- {i.get('clause_path')}: {i.get('title')}"
+             + (f" — 지적: {str(i.get('problem') or '')[:220]}" if str(i.get("problem") or "").strip() else "")
+             + ("" if str((i.get("rewrite") or {}).get("replacement_text") or "").strip() else " [수정 문구 없음]")
+             for i in out.get("issues") or []]
     edits = [f"- {i.get('clause_path')}: {str((i.get('rewrite') or {}).get('replacement_text') or '')[:160]}"
              for i in out.get("issues") or [] if str((i.get("rewrite") or {}).get("replacement_text") or "").strip()]
     return ((review_focus or "").rstrip() + "\n\n" if review_focus else "") + (
@@ -159,6 +162,13 @@ def _challenge_focus(review_focus: str, out: dict[str, Any]) -> str:
         "새 의무와 충돌하는 '전적으로 상대방 권한' 문장, 표의 채널·분량·기간)이 남아 있으면 그 문장을 고치는 쟁점을 새로 쓴다. "
         "수정 문구가 계약에 없는 절차(예: 한 번뿐인 정산에 '다음 정산')를 가리키면 바로잡는 쟁점을 쓴다. "
         "상대방 미이행·노출 중단·해지 때 우리가 낸 돈을 돌려받는 근거가 없으면 쟁점으로 쓴다.\n"
+        "또 다음을 사내 시니어 변호사 기준으로 확인하라: ⑤ 상대방에게만 있는 해지권·위약벌·지연손해금·자력구제(공급 중단·시설 이용 "
+        "제한)·일방 판단 사유의 짝이 우리에게 있는가 — 없고 상대방 위반이 우리에게 큰 손해(투자금·보증금·선급금 회수 불가, 영업 중단)를 "
+        "줄 수 있으면 상호 구조의 조항을 missing_clause 로 신설한다(절차 지침 원칙 14) ⑥ 1차 쟁점의 '지적' 에서 문제라고 든 계약 문장 "
+        "가운데 수정 문구가 고치지 않은 문장(특히 법정 기준과 다른 숫자·요건, 같은 조의 다른 호)이 있으면 그 문장을 고치는 쟁점을 "
+        "rewrite 와 함께 새로 쓴다(원칙 13) ⑦ 우리에게 불리한 해지·제재 사유 가운데 포괄 사유('의무를 위반한 경우')는 중대성·시정 기회를, "
+        "상대방 판단 사유는 삭제를 요구한다(원칙 15) ⑧ 금액의 한글·숫자 표기, 합계, 연도·연차가 서로 맞는가(원칙 16) "
+        "⑨ 우리가 요구한 담보·권리가 계약의 다른 금지·해지 조항에 걸리지 않는가.\n"
         "1차 수정 문구:\n" + ("\n".join(edits) or "- (없음)") + "\n"
         "1차 검토가 놓친 쟁점만 issues 에 새로 쓴다. 1차 검토에 이미 있는 쟁점은 다시 쓰지 않는다. 문제가 없으면 issues 를 빈 배열로 둔다. "
         "통상적이고 우리에게 해가 없는 조항은 쟁점으로 만들지 않는다. answers 는 빈 배열로 둔다. "
@@ -246,6 +256,18 @@ def review(*, contract_text: str, entity: str, review_focus: str, answers: dict[
     from runtime.review.checklists.lease_deposit_security import ensure_deposit_security
 
     out = ensure_deposit_security(out, contract_text)
+    # 모든 계약: 금액의 한글 표기와 숫자 표기가 다르면 엔진이 놓쳐도 정정 쟁점을 낸다(2026-12-10)
+    from runtime.review.checklists.amount_words import ensure_amount_consistency
+
+    out = ensure_amount_consistency(out, contract_text)
+    # 모든 계약: 상대방 해지권 조항만 있고 우리 해지권이 없으면 상호 구조의 해지권을 신설한다(2026-12-10)
+    from runtime.review.checklists.one_sided_termination import ensure_our_termination
+
+    out = ensure_our_termination(out, contract_text)
+    # 모든 계약: 본문이 인용한 별첨이 없거나 "추후 변경 예정" 같은 미확정 문구가 남으면 체결 전 확인 쟁점을 낸다(2026-12-10)
+    from runtime.review.checklists.attachments import ensure_attachments
+
+    out = ensure_attachments(out, contract_text)
     # 사용자 답변·요청·계약서 메모에 나온 값은 지어낸 숫자가 아니다 — 빈칸으로 바꾸지 않는다
     allowed = "\n".join([review_focus or "", *[str(v) for v in (answers or {}).values()], *notes])
     pr = P.to_review(out, contract_text=contract_text, allowed_text=allowed)
@@ -342,7 +364,11 @@ def apply(*, clause_results: list[dict[str, Any]], meta: dict[str, Any], run: di
             continue
         if any(str(i) in ids for i in row.get("issue_ids") or []):
             continue
-        general.append({"what": f"[유형별 필수 조항] {item} — 계약서에 {'없음' if st == '없음' else '불충분'}. 넣을지(보완할지) 확인",
+        # 항목 이름만으로 무엇을 넣을지 알 수 없는 줄("정의·예외 — 불충분")은 사업팀이 할 일이 없다 — 법무 기록에만 둔다(2026-12-09)
+        if len(re.sub(r"[\s·,/()]", "", item)) < 5 or re.fullmatch(
+                r"[\s·,/]*(?:정의|예외|기타|일반|공통)(?:[\s·,/]+(?:정의|예외|기타|일반|공통))*[\s·,/]*", item):
+            continue
+        general.append({"what": f"{item} — 계약서에 {'없음' if st == '없음' else '불충분'}. 보완할지 법무와 정한다",
                         "who": "법무·사업부", "when": "서명 전"})
     if general and crs:
         crs[0].setdefault("brief_checks", []).extend(general)

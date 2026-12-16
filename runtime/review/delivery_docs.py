@@ -68,12 +68,14 @@ def build_tracked_docs(
     if is_failed(meta):
         # 검증 미통과 초안: 최종본·서명본으로 쓰이지 않게 두 파일 첫머리에 표시한다(지시 6항).
         n = len(vgm.get("unresolved") or [])
-        banner = (f"[{UNVERIFIED_MARK}] 이 수정안은 필수 검증을 통과하지 못했습니다(미해결 {n}건 — 검토의견서 1절 참고). "
-                  "최종본이 아니며 서명용으로 쓰지 마십시오. / UNVERIFIED DRAFT — not a final or signature version.")
+        # 문서 표지 문구는 '검증 미통과' 대신 법무 추가 검토 안내로 — 잘못된 검토처럼 읽혀 사업팀·상대방에게 그대로
+        # 보내기 어렵다는 지적(2026-12-09). 서명 전 법무 확인이 필요하다는 뜻은 그대로 남긴다. 내부 상태값은 바꾸지 않는다.
+        banner = (f"[{DRAFT_REVIEW_MARK}] 일부 조항({n}건 — 검토의견서 참고)은 필요에 따라 법무팀의 추가 검토가 필요할 수 있습니다. "
+                  "서명 전 법무팀의 최종 확인을 받아 주십시오. / DRAFT — may be subject to further legal review before signature.")
         clean = add_draft_banner(clean, banner)
         redline = add_draft_banner(redline, banner)
-        cs["verdict"] = UNVERIFIED_MARK
-        cs.setdefault("warnings", []).insert(0, f"{UNVERIFIED_MARK} — 미해결 {n}건: "
+        cs["verdict"] = DRAFT_REVIEW_MARK
+        cs.setdefault("warnings", []).insert(0, f"{DRAFT_REVIEW_MARK} — 법무 추가 검토 대상 {n}건: "
                                              + "; ".join(f"[{u.get('category')}] {u.get('paths')}" for u in (vgm.get("unresolved") or [])[:6]))
     blocked = meta.get("final_output_blocked") if isinstance(meta.get("final_output_blocked"), dict) else None
     if blocked:
@@ -89,6 +91,8 @@ def _s_(v: Any) -> str:
 
 
 UNVERIFIED_MARK = "검증 미통과 초안"
+#: 사용자에게 보이는 표지(문서 첫머리·화면 판정) — 내부 상태값(UNVERIFIED_MARK)과 따로 둔다.
+DRAFT_REVIEW_MARK = "법무 추가 검토 가능 초안"
 
 BRIEF_UNVERIFIED_NOTICE = ("이 검토의견서에는 자동 검증을 통과하지 못한 부분이 있어 법무 확인 전 초안입니다. "
                            "수정 문구를 상대방에게 보내거나 서명하기 전에 법무 확인을 받으십시오.")
@@ -370,5 +374,5 @@ def output_consistency(*, meta: dict[str, Any], clause_results: list[dict[str, A
     return {"ok": all(c["ok"] for c in checks), "version": cur, "checks": checks}
 
 
-__all__ = ["DEFAULT_AUTHOR", "UNVERIFIED_MARK", "brief_from_meta", "build_tracked_docs", "change_date", "finalize_review_meta",
+__all__ = ["DEFAULT_AUTHOR", "DRAFT_REVIEW_MARK", "UNVERIFIED_MARK", "brief_from_meta", "build_tracked_docs", "change_date", "finalize_review_meta",
            "output_consistency"]

@@ -145,6 +145,8 @@ def main() -> None:
         # 사업팀 전달본(화면 기본 다운로드) — 같은 세션의 같은 최종 데이터
         "09_brief.docx": ("/api/revision/download_docx", {"session_id": sid, "view": "brief"}),
         "10_brief.pdf": ("/api/revision/download_pdf", {"session_id": sid, "view": "brief"}),
+        # PDF 원본이면 원본 양식 그대로의 변경 표시본
+        "11_redline_original.pdf": ("/api/revision/download_redline_pdf", {"session_id": sid}),
     }
     log["downloads"] = {}
     for name, (ep, payload) in downloads.items():

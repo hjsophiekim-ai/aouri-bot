@@ -10,7 +10,7 @@ import zipfile
 
 from runtime.review import verification_gate as vg
 from runtime.review.deal_scenarios import Parties
-from runtime.review.delivery_docs import UNVERIFIED_MARK, build_tracked_docs, finalize_review_meta
+from runtime.review.delivery_docs import DRAFT_REVIEW_MARK, UNVERIFIED_MARK, build_tracked_docs, finalize_review_meta
 
 P = Parties(ours=["Customer"], theirs=["NDG"])
 C_99 = "NDG shall indemnify and hold Customer harmless from all claims arising from NDG's negligence."
@@ -65,7 +65,7 @@ def test_failed_verification_restricts_every_output():
     assert UNVERIFIED_MARK not in flat and "⚠ 미해결" not in flat
     assert not vg.RX_INTERNAL.search(flat), vg.RX_INTERNAL.findall(flat)
     docs = build_tracked_docs(session, rr)
-    assert UNVERIFIED_MARK in _docx_text(docs["clean"]) and UNVERIFIED_MARK in _docx_text(docs["redline"])
+    assert DRAFT_REVIEW_MARK in _docx_text(docs["clean"]) and DRAFT_REVIEW_MARK in _docx_text(docs["redline"])
     assert docs["change_set"]["verification"]["status"] == vg.STATUS_FAIL
     oc = meta["output_consistency"]
     assert oc["ok"], [c for c in oc["checks"] if not c["ok"]]
@@ -92,7 +92,7 @@ def test_passed_verification_has_no_unverified_mark():
     assert meta["verification_gate"]["status"] == vg.STATUS_PASS
     finalize_review_meta(session, rr)
     docs = build_tracked_docs(session, rr)
-    assert UNVERIFIED_MARK not in _docx_text(docs["clean"])
+    assert DRAFT_REVIEW_MARK not in _docx_text(docs["clean"])
     assert not meta["business_brief"]["verdict"].startswith(UNVERIFIED_MARK)
     assert "legal fees" in _docx_text(docs["clean"])
     assert meta["output_consistency"]["ok"]
@@ -109,5 +109,5 @@ def test_edit_changed_after_verification_is_reverified_before_output():
     docs = build_tracked_docs(session, rr)
     assert meta["verification_gate"]["version"] != old
     assert meta["verification_gate"]["status"] == vg.STATUS_FAIL
-    assert UNVERIFIED_MARK in _docx_text(docs["clean"])
+    assert DRAFT_REVIEW_MARK in _docx_text(docs["clean"])
     assert "이전 검증 폐기" in meta["verification_gate"]["history"][-1]["step"]

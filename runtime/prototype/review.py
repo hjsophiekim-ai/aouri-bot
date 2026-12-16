@@ -25,6 +25,17 @@ HERE = Path(__file__).resolve().parent
 CACHE_DIR = HERE.parents[1] / "runtime" / "data" / "prototype_cache"
 
 
+
+def _strip_dangling_quote(repl: str, target: str = "") -> str:
+    """수정 문구 끝에 짝 없는 닫는 따옴표(…아니한다.”)가 붙어 나오면 뗀다 — 원문 끝이 따옴표로 끝나는 경우는 둔다(2026-12-09 실측)."""
+    t = repl.rstrip()
+    for o, c in (("“", "”"), ("‘", "’")):
+        if t.endswith(c) and t.count(c) > t.count(o) and not target.rstrip().endswith(c):
+            return t[:-1].rstrip()
+    if t.endswith('"') and t.count('"') % 2 == 1 and not target.rstrip().endswith('"'):
+        return t[:-1].rstrip()
+    return repl
+
 def _s(v: Any) -> str:
     return "" if v is None else str(v)
 
@@ -335,6 +346,8 @@ def call_claude(*, contract_text: str, entity: str, review_focus: str, answers: 
     if images:
         content.append({"type": "text", "text": f"위 이미지 {len(images)}개는 계약서 본문·별첨에 들어 있는 표·글자 이미지다. "
                                                 "판독한 내용은 계약 내용으로 다루고, 인용할 때는 '[이미지 판독]'이라고 밝힌다(quote 에는 넣지 않는다)."})
+    # 계약서 원문을 캐시해 재검토 호출 비용을 줄이는 안은 실측으로 뺐다(2026-12-11): 1차 검토가 캐시 유지 시간(5분)보다
+    # 오래 걸리는 일이 잦아 재검토 때 캐시가 이미 사라지고, 캐시 쓰기 할증(1.25배)만 두 번 붙어 오히려 비쌌다.
     content.append({"type": "text", "text": user_text(contract_text=contract_text, entity=entity,
                                                       review_focus=review_focus, answers=answers, filename=filename,
                                                       notes=notes)})
@@ -374,6 +387,8 @@ def call_claude(*, contract_text: str, entity: str, review_focus: str, answers: 
              "cache_creation_input_tokens": getattr(u, "cache_creation_input_tokens", 0) or 0}
     usd = (usage["input_tokens"] * price["input"] + usage["cache_creation_input_tokens"] * price["input"] * 1.25
            + usage["cache_read_input_tokens"] * price["cache_read"] + usage["output_tokens"] * price["output"]) / 1e6
+    from runtime.ai.usage_log import record as _record_usage
+    _record_usage(provider="anthropic", model=str(getattr(msg, "model", cfg["model"])), usage=usage, seconds=secs)
     rec = {"output": out, "usage": usage, "usd": round(usd, 4), "seconds": secs, "model": getattr(msg, "model", cfg["model"]),
            "provider": "anthropic",
            "procedure_version": cfg["procedure_version"], "request_id": getattr(msg, "_request_id", ""), "estimate": est,
@@ -447,6 +462,8 @@ def _call_openai(cfg: dict[str, Any], *, images: list[tuple[str, bytes]], est: d
     price = cfg["price_per_mtok"].get(cfg["model"])
     usd = None if price is None else round((usage["input_tokens"] * price["input"]
                                             + usage["output_tokens"] * price["output"]) / 1e6, 4)
+    from runtime.ai.usage_log import record as _record_usage
+    _record_usage(provider="openai", model=str(cfg["model"]), usage=usage, seconds=secs)
     return {"output": out, "usage": usage, "usd": usd or 0.0, "usd_unknown": price is None, "seconds": secs,
             "model": obj.get("model", cfg["model"]), "provider": "openai", "procedure_version": cfg["procedure_version"],
             "request_id": obj.get("id", ""), "estimate": est, "n_images": len(images)}
@@ -579,7 +596,8 @@ def to_review(out: dict[str, Any], *, contract_text: str, allowed_text: str = ""
             dropped.append({"id": iid, "why": "원문 인용 없음", "quote": ""})
             continue
         rw = it.get("rewrite") or {}
-        target, repl = _s(rw.get("target_text")).strip(), _s(rw.get("replacement_text")).strip()
+        target = _s(rw.get("target_text")).strip()
+        repl = _strip_dangling_quote(_s(rw.get("replacement_text")).strip(), target)
         ri: dict[str, Any] | None = None
         if repl and (it.get("_split_unplaced") or has_meta_instruction(repl)):
             # 바꿀 자리를 못 찾은 분리 수정, 또는 작업 지시가 남은 문구 — 계약서에 넣지 않는다(쟁점·조치는 남긴다)

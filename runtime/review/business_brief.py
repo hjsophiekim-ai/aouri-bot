@@ -927,10 +927,15 @@ def build_business_brief(
             e.applied = "applied"
             if rep.get("segments"):
                 # 변경추적본에서 읽은 조항 범위의 변경 표시를 그대로 쓴다 — 화면·검토의견서·파일이 같은 조각(지시 4항).
+                g = rep.get("change_group")
+                own_cur, own_new = e.current_text, e.new_text
                 e.segments = [list(x) for x in rep["segments"]]
+                if g is not None and sum(1 for r in applied_by_id.values() if r.get("change_group") == g) > 1:
+                    # 한 단락에 다른 쟁점의 수정도 들어 있다 — 이 쟁점의 변경만 표시하고 남의 변경은 원문으로 둔다
+                    # (2026-12-10 실측: 제23조 두 쟁점 카드에 같은 변경 조각이 두 번 실림)
+                    e.segments = _own_changes(e.segments, own_cur, own_new)
                 e.current_text = _s(rep.get("before"))
                 e.new_text = _s(rep.get("after"))
-                g = rep.get("change_group")
                 if g in _shown_groups:
                     e.same_clause = _shown_groups[g]
                 else:
@@ -1101,6 +1106,8 @@ def build_business_brief(
         for u in vsum.get("unresolved") or []:
             reason = f"필수 검증 미해결 [{u.get('category')}] {u.get('detail')}"
             hit = items_at(brief, _s(u.get("paths")))
+            if not hit:
+                hit = _items_by_quote(brief, _s(u.get("detail")))
             for it in hit:
                 hold_item(brief, it, reason)
             if not hit:
@@ -1124,6 +1131,12 @@ def _is_must_confirm(it: "BriefItem") -> bool:
     """체결 전 필수 확정 사항 — 상대방과 값을 정해야 끝나는 것(Incoterms·선적 기한·공란·선택형 조항)."""
     if it.action_type == "현행 유지":
         return False
+    if it.risk == "LOW" and not (_RX_MUST_CONFIRM.search(it.title) or it.undecided
+                                 or any(str(s).startswith("commercial:") for s in (it.sources or []))
+                                 or any("서명란" in c or "공란" in c or "당사자" in c for c in it.clauses)):
+        # 낮음 등급의 감수 여부·확인은 '필수 확정' 이 아니다 — 3절 '기타 정리 사항' 에만 둔다(2026-12-09: 실익 '작음'·
+        # 양보안 '현행 유지' 인 하자보증 항목이 필수 확정 사항에 실려 반드시 정해야 하는 것처럼 읽혔다)
+        return False
     if it.action_type in ("체결 전 확인", "사업부 결정"):
         return True
     return it.risk == "HIGH" and bool(_RX_MUST_CONFIRM.search(it.title))
@@ -1144,7 +1157,7 @@ def _merge_same_requests(reqs: list["RequestAnswer"]) -> list["RequestAnswer"]:
     return out
 
 
-VERDICT_UNVERIFIED = "검증 미통과 초안 — 최종본·서명 가능 판정 불가"
+VERDICT_UNVERIFIED = "법무 추가 검토 후 확정 — 서명 전 법무팀 확인 필요"
 
 
 def verification_summary(vg: dict[str, Any] | None) -> dict[str, Any]:
@@ -1360,6 +1373,23 @@ def hold_item(brief: BusinessBrief, item: BriefItem, reason: str) -> None:
         brief.held_items.append(line)
 
 
+def _items_by_quote(brief: BusinessBrief, detail: str) -> list[BriefItem]:
+    """위치 없이 문구만 인용한 검증 결과("없는 항 참조 '…': 운영비 : 사업 기간 …")를 그 문구를 넣은 쟁점에 묶는다 —
+    위치를 못 찾았다고 모든 쟁점의 문구를 거두면 멀쩡한 수정까지 사업팀에 못 나간다(2026-12-10 실측)."""
+    m = re.search(r"['’]\s*:\s*(.{12,})$", detail or "") or re.search(r":\s*(.{12,})$", detail or "")
+    if not m:
+        return []
+    snip = re.sub(r"\s+", "", m.group(1))[:24]
+    if len(snip) < 10:
+        return []
+    out: list[BriefItem] = []
+    for it in brief.cards:
+        eds = list(it.edits) + [e for e in brief.appendix if getattr(e, "_item", None) is it]
+        if any(snip in re.sub(r"\s+", "", _s(e.new_text)) for e in eds):
+            out.append(it)
+    return out
+
+
 def items_at(brief: BusinessBrief, where: str) -> list[BriefItem]:
     """게이트·검증이 가리킨 위치(쟁점 번호·'쟁점 N 수정 문구'·조항 경로)에 해당하는 쟁점들."""
     where = _s(where)
@@ -1418,7 +1448,7 @@ def brief_sections(b: BusinessBrief) -> list[tuple[str, list[tuple[str, str]]]]:
         # 빠진 쟁점이 있는 것처럼 읽히고 1절의 "→ 쟁점 3" 참조가 가리킬 곳이 없다(2026-12-07).
         s2.append(("h", f"□ {it.no} {it.title}".replace("□  ", "□ ") + (f" ({where})" if where else "") + (f" [{it.risk}]" if it.risk else "")))
         if it.action_type != "사업부 결정" and it.problem:
-            s2.append(("p", f"위험: {_two(it.problem, 1)}"))
+            s2.append(("p", f"위험: {_two(_on_topic(it.problem, it.title), 1)}"))
         s2.append(("k", f"정할 것: {_two(it.action, 1)}"))
         _value_line(s2, it)
         _change_block(s2, it)
@@ -1448,7 +1478,7 @@ def brief_sections(b: BusinessBrief) -> list[tuple[str, list[tuple[str, str]]]]:
         n = 2 if it.risk == "HIGH" else 1
         if it.risk != "LOW":
             cur = f"현재: {_two(it.current, n)}" if it.current else ""
-            rsk = f"위험: {_two(it.problem, n)}" if it.problem else ""
+            rsk = f"위험: {_two(_on_topic(it.problem, it.title), n)}" if it.problem else ""
             if cur or rsk:
                 s3.append(("p", " ".join(x for x in (cur, rsk) if x)))
         s3.append(("k", f"조치: {_two(it.action, n)}"))
@@ -1544,6 +1574,21 @@ def _near_dup(text: str, kept: list[set[str]]) -> bool:
     return False
 
 
+def _on_topic(text: str, title: str) -> str:
+    """쟁점 제목과 낱말이 가장 많이 겹치는 문장부터 — 첫 문장만 보이는 칸에 다른 조(관할 등) 얘기가 실리던 문제(2026-12-09).
+
+    여러 조를 묶은 쟁점은 위험 설명 첫 문장이 제목과 다른 조를 말할 수 있다. 겹침이 같으면 원래 순서를 지킨다."""
+    sents = _sentences(_clean(text, keep_law=True))
+    if len(sents) < 2 or not title:
+        return text
+    toks = {t for t in re.findall(r"[가-힣A-Za-z]{2,}", title)}
+    score = [sum(1 for t in toks if t in x or (len(t) > 2 and t[:-1] in x)) for x in sents]
+    best = max(range(len(sents)), key=lambda i: (score[i], -i))
+    if score[best] == score[0]:
+        return text
+    return " ".join(sents[best:] + sents[:best])
+
+
 def _two(text: str, n: int = 2) -> str:
     """1~2문장으로 — 문장 중간에서 자르지 않는다."""
     sents = _sentences(_clean(text, keep_law=True))
@@ -1554,6 +1599,37 @@ def _two(text: str, n: int = 2) -> str:
             x = x.split(" — ", 1)[0]
         out.append(_end(x))
     return " ".join(out)
+
+
+def _own_changes(segs: list[list[str]], cur: str, new: str) -> list[list[str]]:
+    """단락 변경 조각에서 이 수정(cur→new)에 속한 변경만 남긴다. 남의 삭제는 원문('=')으로, 남의 추가는 뺀다.
+    이 수정에 속한 변경을 하나도 못 찾으면 원래 조각을 그대로 돌려준다."""
+    from runtime.review.text_diff import diff_segments
+
+    sq = lambda t: re.sub(r"\s+", "", _s(t))  # noqa: E731
+    own = [(op, sq(tx)) for op, tx in diff_segments(_s(cur).strip(), _s(new).strip()) if op != "=" and sq(tx)]
+    dels = "\n".join(t for op, t in own if op == "-")
+    adds = "\n".join(t for op, t in own if op == "+")
+    out: list[list[str]] = []
+    mine = 0
+    for op, tx in segs:
+        t = sq(tx)
+        if op == "-" and t and t not in dels:
+            out.append(["=", tx])
+        elif op == "+" and t and t not in adds:
+            continue
+        else:
+            mine += op != "="
+            out.append([op, tx])
+    if not mine:
+        return segs
+    merged: list[list[str]] = []
+    for op, tx in out:
+        if merged and merged[-1][0] == op == "=":
+            merged[-1][1] += tx
+        else:
+            merged.append([op, tx])
+    return merged
 
 
 def _compact_segments(segs: list[list[str]], keep: int = 30) -> list[list[str]]:
@@ -1575,6 +1651,8 @@ def _compact_segments(segs: list[list[str]], keep: int = 30) -> list[list[str]]:
 def _empty_check(what: str) -> bool:
     """확인할 것이 없는 줄 — '없음', 검토 방식 설명('유형별 점검은 … 기준으로 했다'). 체크리스트에 '□ 없음' 이 실리던 문제(2026-12-09)."""
     t = re.sub(r"\s+", " ", _s(what)).strip(" .·-")
+    if re.fullmatch(r"(?:수정|변경|확인|조치|추가\s*검토)\s*(?:불필요|필요\s*없음|사항\s*없음)|특이\s*사항\s*없음", t):
+        return True   # "□ 수정 불필요 — 사업부" 처럼 할 일이 없는 줄(2026-12-09)
     return (not t or t in ("없음", "해당 없음", "없다", "N/A", "-")
             or bool(re.search(r"(?:점검|검토)(?:은|는)\s.*기준으로\s*(?:했다|하였다|했습니다)$", t)))
 

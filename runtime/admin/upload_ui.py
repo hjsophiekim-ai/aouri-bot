@@ -119,6 +119,9 @@ UPLOAD_HTML = r"""<!doctype html>
       <button class="btn-danger" id="btnRedline" onclick="downloadRedline()" disabled>
         📝 redline_검토본.docx<br><small>수정추적+코멘트</small>
       </button>
+      <button class="btn-danger" id="btnRedlinePdf" onclick="downloadRedlinePdf()" disabled>
+        📄 redline_원본양식.pdf<br><small>PDF 원본 그대로+변경표시·메모</small>
+      </button>
       <button class="btn-success" id="btnClean" onclick="downloadClean()" disabled>
         ✅ clean_최종본.docx<br><small>변경 수락 날인용</small>
       </button>
@@ -410,6 +413,7 @@ function renderResults(review, revision) {
   document.getElementById('btnReport').disabled = false;
   if (isDocx) {
     document.getElementById('btnRedline').disabled = false;
+    document.getElementById('btnRedlinePdf').disabled = false;
     document.getElementById('btnClean').disabled = false;
     document.getElementById('docxWarning').textContent = '';
   } else {
@@ -481,6 +485,9 @@ async function downloadFile(url, postBody, defaultFilename) {
 
 function downloadRedline() {
   downloadFile('/api/revision/download_redline', { session_id: sessionId }, 'redline_검토본.docx');
+}
+function downloadRedlinePdf() {
+  downloadFile('/api/revision/download_redline_pdf', { session_id: sessionId }, 'redline_원본양식.pdf');
 }
 function downloadClean() {
   downloadFile('/api/revision/download_clean', { session_id: sessionId }, 'clean_최종본.docx');

@@ -92,6 +92,11 @@ _RX_DEEMED = re.compile(r"(?:합격|승인|인수|수락)(?:한|된)\s*것으로
 _RX_OUR_PENALTY = re.compile(r"(?:하여야|해야)\s*(?:하며|하고|한다)[^.。]{0,80}(?:위약금|배상금|지체상금)|위반\w*\s*(?:경우|때|시)?[^.。]{0,40}(?:위약금|배상금)")
 
 
+#: 정의어 뒤 괄호 별칭 — “가나(GN)”는 의 "(GN)". 라벨 집합은 괄호를 떼므로 본문 대조에서 다시 허용한다(2026-12-09:
+#: 상대방 손해배상 청구권을 좁힌 수정이 '우리 보호(손해배상) 감소' 로 보류됨).
+_ALIAS = r"(?:\s*[(（][^)）]{1,20}[)）])?"
+
+
 def _label_set(labels: list[str] | None) -> set[str]:
     return {re.sub(r"\s*[(（].*$", "", str(o)).strip(" ‘’'\"“”") for o in labels or [] if o}
 
@@ -101,7 +106,7 @@ def _party_then(t: str, labels: set[str], rx: re.Pattern[str]) -> bool:
     for lab in labels:
         if not lab:
             continue
-        for m in re.finditer(rf"{re.escape(lab)}[’'\"”]?(?:의\s*[가-힣]*(?:책임|의무)[가-힣]*)?\s*(?:은|는|이|가)\s", t):
+        for m in re.finditer(rf"{re.escape(lab)}{_ALIAS}[’'\"”]?(?:의\s*[가-힣]*(?:책임|의무)[가-힣]*)?\s*(?:은|는|이|가)\s", t):
             if rx.search(re.split(r"[.。]", t[m.end():], maxsplit=1)[0]):
                 return True
     return False
@@ -116,7 +121,7 @@ def _holder(sentence: str, rx: str, ours: list[str] | None, theirs: list[str] | 
     best, side = -1, ""
     for lab_side, labs in (("ours", _label_set(ours)), ("theirs", _label_set(theirs))):
         for lab in labs:
-            for mm in re.finditer(rf"{re.escape(lab)}[’'\"”]?\s*(?:은|는)\s", head):
+            for mm in re.finditer(rf"{re.escape(lab)}{_ALIAS}[’'\"”]?\s*(?:은|는)\s", head):
                 if mm.start() > best:
                     best, side = mm.start(), lab_side
     if side:
@@ -132,13 +137,49 @@ def _against_us(target: str, ours: list[str] | None, theirs: list[str] | None) -
                 or _RX_DEEMED.search(t) or _party_then(t, _label_set(ours), _RX_OUR_PENALTY))
 
 
-def _protective_loss(target: str, replacement: str, ours: list[str] | None = None) -> list[str]:
+def _renewal_rewrite(target: str, replacement: str) -> bool:
+    """자동연장·갱신 조항을 '연장하지 않는 확정 기간' 으로 다시 쓴 수정인가 — 조 전체를 새로 쓰는 것이 의도다."""
+    return bool(re.search(r"자동\s*(?:으로\s*)?(?:연장|갱신)", str(target or ""))
+                and re.search(r"(?:연장|갱신)\s*(?:되|하)지\s*(?:아니|않)|자동\s*(?:연장|갱신)\s*(?:은|을)?\s*(?:없|하지)",
+                              str(replacement or "")))
+
+
+def _protective_loss(target: str, replacement: str, ours: list[str] | None = None,
+                     theirs: list[str] | None = None) -> list[str]:
     """교체 전 문구에 있던 보호 낱말 중 교체 후 문구에 없는 것."""
     lost: list[str] = []
+    tgt = str(target or "")
+    sents = [(m.start(), m.end()) for m in re.finditer(r"[^.。]+[.。]?", tgt)]
+
+    def _theirs_sentence(pos: int) -> bool:
+        """그 낱말이 든 문장의 주제어(…은/는)가 상대방 — 상대방 권리 문장의 낱말은 우리 보호가 아니다
+        ("단, 임대인은 … 손해배상금 … 을 공제할 수 있다", 2026-12-10)."""
+        if not theirs:
+            return False
+        st = next(((a, b) for a, b in sents if a <= pos < b), None)
+        if st is None:
+            return False
+        head = tgt[st[0]:pos]
+        best, side = -1, ""
+        for sd, labs in (("ours", _label_set(ours)), ("theirs", _label_set(theirs))):
+            for lab in labs:
+                for mm in re.finditer(rf"{re.escape(lab)}{_ALIAS}[’'\"”]?\s*(?:은|는)\s", head):
+                    if mm.start() > best:
+                        best, side = mm.start(), sd
+        return side == "theirs"
     rep = _norm(replacement)
     ours_duty = _our_obligation(target, ours)
-    for m in _RX_PROTECTIVE.finditer(str(target or "")):
+    # 자동연장 조항을 '연장하지 않는다' 로 바꾸면 연장 거절(해지) 통보 절차는 쓸 일이 없어진다 — 보호 축소가 아니다
+    # (2026-12-09 단기 행사 계약: 반기 자동연장 삭제가 '해지 문구가 사라짐' 으로 보류돼 변경추적본에 빠졌다).
+    renewal_moot = _renewal_rewrite(target, replacement)
+    for m in _RX_PROTECTIVE.finditer(tgt):
         w = _norm(m.group(0))
+        if w == "해지" and re.search(r"(?:설정|등기)\s*(?:및|과|와|·)\s*$", tgt[max(0, m.start() - 8):m.start()]):
+            continue   # "근저당권 설정 및 해지에 따른 비용" — 등기 말소이지 해지권이 아니다(2026-12-10)
+        if _theirs_sentence(m.start()):
+            continue
+        if renewal_moot and w in ("해지", "서면", "이내", "기한"):
+            continue
         if ours_duty and w in _TIME_WORDS:
             continue   # 우리 의무의 기한이 빠지는 것은 우리 보호 축소가 아니다(2026-12-04 실측: 광고주 마크업 지급 기한)
         if w and w not in rep and w not in lost:
@@ -258,6 +299,26 @@ def _sync_practical_position(cr: dict[str, Any], ri: dict[str, Any]) -> None:
     pp["text"] = str(ri.get("final_clause_text") or ri.get("replacement_text") or pp.get("text") or "")
 
 
+#: 새 항 문구 앞에 모델이 붙여 온 항 번호("③", "(3)", "3.") — 계약 표기로 다시 붙이므로 뗀다(2026-12-10: "③ (3)" 이중 번호)
+_RX_LEAD_MARK = re.compile(r"^\s*(?:(?:[①-⑳]|[(（]\s*\d{1,2}\s*[)）]|\d{1,2}\s*[.)])\s*)+")
+
+
+def _marker(body: str, art: str, n: int) -> str:
+    """그 조가 쓰는 항 번호 표기로 n 번째 항 머리를 만든다 — "(1)" 식이면 "(n)", 아니면 원문자."""
+    from runtime.review.redline_instruction import paragraph_marker
+
+    m = re.search(rf"제\s*{re.escape(str(art))}\s*조(?!\s*의)", body or "")
+    seg = ""
+    if m:
+        nxt = re.search(r"\n\s*제\s*\d+\s*조\s*[\[(（【]", body[m.end():])
+        seg = body[m.end(): m.end() + (nxt.start() if nxt else 2000)]
+    paren = len(re.findall(r"(?:^|\n)\s*[(（]\d{1,2}[)）]", seg))
+    circ = len(re.findall(r"[①-⑳]", seg))
+    if paren > circ:
+        return f"({n})"
+    return f"{paragraph_marker(n)} "
+
+
 def check_revision_set(
     clause_results: list[dict[str, Any]],
     *,
@@ -314,9 +375,9 @@ def check_revision_set(
                 continue
             used_paras[art].add(num)
             ri["new_paragraph"] = f"{art}-{num}"
-            text_ = str(ri.get("final_clause_text") or ri.get("replacement_text") or "").strip()
-            if text_ and not re.match(r"^[①-⑳]", text_):
-                ri["final_clause_text"] = f"{paragraph_marker(num)} {text_}"
+            text_ = _RX_LEAD_MARK.sub("", str(ri.get("final_clause_text") or ri.get("replacement_text") or "").strip())
+            if text_:
+                ri["final_clause_text"] = f"{_marker(body, art, num)}{text_}"
         elif ma:
             key = ma.group(2) + (f"의{ma.group(3)}" if ma.group(3) else "")
             if key in used_articles:
@@ -341,9 +402,9 @@ def check_revision_set(
             ri["edit_location"] = f"제{anchor}조 제{n - 1}항 뒤에 제{n}항 신설"
             ri["edit_type"] = EDIT_INSERT_PARAGRAPH
             ri["new_paragraph"] = f"{anchor}-{n}"
-            text_ = re.sub(r"^[①-⑳]\s*", "", str(ri.get("final_clause_text") or ri.get("replacement_text") or "").strip())
+            text_ = _RX_LEAD_MARK.sub("", str(ri.get("final_clause_text") or ri.get("replacement_text") or "").strip())
             if text_:
-                ri["final_clause_text"] = f"{paragraph_marker(n)} {text_}"
+                ri["final_clause_text"] = f"{_marker(body, anchor, n)}{text_}"
             report["relocated"].append({"clause_id": str(cr.get("clause_id") or ""), "from": was,
                                         "to": ri["edit_location"]})
             _sync_practical_position(cr, ri)
@@ -389,11 +450,12 @@ def check_revision_set(
             # 법령 준수를 위해 우리 권리를 좁히는 수정(원칙 8) — 기존 보호가 줄어드는 것이 의도다
             _sync_practical_position(cr, ri)
             continue
-        lost = _protective_loss(target, repl, ours)
+        lost = _protective_loss(target, repl, ours, theirs)
         kept_ratio = _retention(target, repl)
         if lost and kept_ratio < 0.6:
             _hold(cr, ri, "교체하면 기존 보호 문구(" + "·".join(lost[:5]) + ")가 사라짐 — 보호 축소 여부를 담당자가 확인해야 함", report)
-        elif len(_norm(target)) >= 40 and kept_ratio < 0.35 and not _against_us(target, ours, theirs):
+        elif len(_norm(target)) >= 40 and kept_ratio < 0.35 and not _against_us(target, ours, theirs) \
+                and not _renewal_rewrite(target, repl):
             # 보호 낱말 목록에 없는 권리 문언(예: 마케팅 라이선스의 범위·재편집 권한)도 통째로 지워질 수 있다 —
             # 실측(2026-10-21): 이용 범위 한 줄을 보완하려던 문안이 라이선스 호 전체를 대체했다.
             _hold(cr, ri, "교체 문구가 기존 문언 대부분을 지움 — 기존 문언을 두고 보완 문장으로 넣을지 담당자가 확인해야 함", report)
@@ -449,6 +511,12 @@ def check_revision_set(
         for m in _RX_BARE_PARA.finditer(stripped):
             p = m.group(1)
             if not home:
+                # 조 머리글("제22조의2[…]")로 시작하는 신설 조 안의 '제1항' 은 그 조의 항이다(법문 관례) — 그 조에 실제로
+                # 그 번호의 항이 있으면 참조 오류가 아니다(2026-12-10: 임차인 해지권 신설이 '참조 불명확' 으로 보류)
+                _own = re.findall(r"(?:^|\n)\s*(?:[(（](\d{1,2})[)）]|([①-⑳]))", repl)
+                _nums = {int(a_) if a_ else "①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳".index(b_) + 1 for a_, b_ in _own}
+                if re.match(r"\s*제\s*\d+\s*조", repl) and int(p) in _nums:
+                    continue
                 errors.append(f"참조 불명확: 조 없이 '제{p}항' (신설 조 안에서 어느 조의 항인지 알 수 없음)")
             elif _paragraphs_of(clause_index, home) and p not in _paragraphs_of(clause_index, home):
                 errors.append(f"없는 항 참조: 제{home}조 제{p}항")

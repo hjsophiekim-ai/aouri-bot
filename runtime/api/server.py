@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+import copy
 import json
 import re
 import tempfile
+import threading
 import time
+from collections import OrderedDict
+from typing import Any
 from hashlib import sha256
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -297,7 +301,31 @@ def _ai_max_tokens(cfg: Any, budget: int) -> int:
     return min(int(cfg.max_tokens), n)
 
 
-def _build_question_plan(
+#: 같은 계약·같은 조건의 사전 질문 계획 — 결과 다운로드(보고서 DOCX·PDF·검토의견서 …)마다 질문 생성을 다시 하며
+#: 유료 호출을 반복했다(2026-12-11 실측: 검토 1건에 질문 생성 5회, 약 $0.30). 서버가 떠 있는 동안 재사용한다.
+_QUESTION_PLAN_CACHE: "OrderedDict[str, ContractQuestionPlan]" = OrderedDict()
+_QUESTION_PLAN_LOCK = threading.Lock()
+
+
+def _build_question_plan(**kw: Any) -> ContractQuestionPlan:
+    if str(kw.get("ai_mode") or "auto").strip().lower() == "off":
+        return _build_question_plan_uncached(**kw)
+    key = sha256(json.dumps({k: str(v) for k, v in sorted(kw.items())}, ensure_ascii=False).encode("utf-8")).hexdigest()
+    with _QUESTION_PLAN_LOCK:
+        hit = _QUESTION_PLAN_CACHE.get(key)
+        if hit is not None:
+            _QUESTION_PLAN_CACHE.move_to_end(key)
+            return copy.deepcopy(hit)
+    plan = _build_question_plan_uncached(**kw)
+    if plan.status == "ai":
+        with _QUESTION_PLAN_LOCK:
+            _QUESTION_PLAN_CACHE[key] = copy.deepcopy(plan)
+            while len(_QUESTION_PLAN_CACHE) > 256:
+                _QUESTION_PLAN_CACHE.popitem(last=False)
+    return plan
+
+
+def _build_question_plan_uncached(
     *,
     entity: str,
     contract_type: str,
@@ -865,7 +893,8 @@ def create_handler(service: RuleQueryService):
             if parsed.path == "/api/revision/download_pdf":
                 self._handle_revision_download_docx(service, output_format="pdf")
                 return
-            if parsed.path in ("/api/revision/download_redline", "/api/revision/download_clean"):
+            if parsed.path in ("/api/revision/download_redline", "/api/revision/download_clean",
+                               "/api/revision/download_redline_pdf"):
                 self._handle_revision_download_redline(service, parsed.path)
                 return
             if parsed.path == "/api/questions/generate":
@@ -3419,6 +3448,28 @@ def create_handler(service: RuleQueryService):
                     "items": docs.get("final_blocked_items") or [],
                 })
                 return
+            if path.endswith("/download_redline_pdf"):
+                # 원본 PDF 쪽을 그대로 두고 Word 변경추적본의 삭제·추가·메모를 위에 표시한 PDF(2026-12-09).
+                pdf_b64 = doc.get("original_pdf_b64")
+                if not pdf_b64:
+                    _json_response(self, HTTPStatus.BAD_REQUEST, {
+                        "error": "원본이 PDF 가 아닙니다 — DOCX 로 받은 계약서는 변경추적본(.docx)이 원본 양식 그대로입니다.",
+                    })
+                    return
+                try:
+                    from runtime.review.pdf_redline import build_pdf_redline
+
+                    pdf_out, _rep = build_pdf_redline(base64.b64decode(pdf_b64), redline_bytes,
+                                                      author=str(body.get("author") or "법무팀"), title=filename_base)
+                except Exception as exc:
+                    from runtime.ai.safe import sanitize_error_message
+                    _json_response(self, HTTPStatus.INTERNAL_SERVER_ERROR, {
+                        "error": "PDF 변경 표시본 생성 실패", "detail": sanitize_error_message(str(exc))})
+                    return
+                base_stem = filename_base.rsplit(".", 1)[0] if "." in filename_base else filename_base
+                _binary_response(self, HTTPStatus.OK, pdf_out, filename=f"redline_{base_stem}.pdf",
+                                 content_type="application/pdf")
+                return
             if want_clean:
                 out_bytes = clean_bytes
                 out_name = f"clean_{stem}.docx"
@@ -4128,6 +4179,11 @@ def create_handler(service: RuleQueryService):
                         session["original_docx_b64"] = base64.b64encode(
                             file_item.get("content") or b""
                         ).decode("ascii")
+                        save_session(session)
+                    elif suffix.lower() == ".pdf" and file_item.get("content"):
+                        # 원본 PDF 양식 그대로의 변경 표시본(download_redline_pdf)용 — 2026-12-09
+                        import base64
+                        session["original_pdf_b64"] = base64.b64encode(file_item.get("content") or b"").decode("ascii")
                         save_session(session)
                     if cls.is_inferred:
                         update_cache(filename, cls.entity, cls.contract_type)
