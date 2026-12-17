@@ -822,11 +822,24 @@ INTERNAL_DEMO_CHAT_HTML = """<!doctype html>
       // 전략적 파트너십 계약이 이전 NDA 리뷰의 "NDA 비밀유지계약서" 값을
       // 그대로 물려받아 0건으로 종료됨). entity(법인)는 같은 세션에서
       // 여러 계약을 검토할 때 보통 그대로 유지되는 값이라 지우지 않는다.
+      // 단, 직전 검토에 제출한 값이 그대로 남아 있을 때만 지운다. 새 계약서를 위해 방금 입력한 값은 지우지 않는다
+      // (2026-12-17: 법인·계약유형·중점 검토를 먼저 쓰고 파일을 첨부하면 입력이 모두 사라져 사용자가 헷갈렸다).
+      if (_clearLeftoverHints()) {
+        _setStartMsg('이전 검토에 쓴 계약유형/중점검토 입력값을 지웠습니다. 이 문서에 맞게 다시 입력해 주세요.', false);
+      }
+    }
+
+    // 직전 검토에 제출한 계약유형/중점검토 값 — 이 값이 그대로 남아 있으면 이전 문서용 입력이다
+    let _lastSubmittedHints = null;
+    function _clearLeftoverHints() {
+      if (!_lastSubmittedHints) return false;
       const ctEl = document.getElementById('contractType');
       const rfEl = document.getElementById('reviewFocus');
-      if (ctEl && ctEl.value) ctEl.value = '';
-      if (rfEl && rfEl.value) rfEl.value = '';
-      _setStartMsg('새 파일이 선택되어 계약유형/중점검토 입력값을 초기화했습니다. 필요하면 이 문서에 맞게 다시 입력해 주세요.', false);
+      let cleared = false;
+      if (ctEl && ctEl.value && ctEl.value.trim() === _lastSubmittedHints.ct) { ctEl.value = ''; cleared = true; }
+      if (rfEl && rfEl.value && rfEl.value.trim() === _lastSubmittedHints.rf) { rfEl.value = ''; cleared = true; }
+      _lastSubmittedHints = null;
+      return cleared;
     }
 
     // 직전 검토에 쓴 문서 머리 — 다른 계약서를 붙여넣으면 이전 계약유형/중점검토 입력을 지운다
@@ -835,12 +848,10 @@ INTERNAL_DEMO_CHAT_HTML = """<!doctype html>
     function onTextReplaced() {
       const head = ((document.getElementById('text').value || '').trim()).slice(0, 200);
       if (_lastStartedHead === null || !head || head === _lastStartedHead) return;
-      const ctEl = document.getElementById('contractType');
-      const rfEl = document.getElementById('reviewFocus');
-      if (ctEl && ctEl.value) ctEl.value = '';
-      if (rfEl && rfEl.value) rfEl.value = '';
       _lastStartedHead = null;
-      _setStartMsg('새 계약서가 입력되어 이전 계약의 계약유형/중점검토 입력값을 초기화했습니다. 필요하면 이 문서에 맞게 다시 입력해 주세요.', false);
+      if (_clearLeftoverHints()) {
+        _setStartMsg('새 계약서가 입력되어 이전 계약의 계약유형/중점검토 입력값을 지웠습니다. 필요하면 이 문서에 맞게 다시 입력해 주세요.', false);
+      }
     }
 
     async function startReview() {
@@ -875,6 +886,7 @@ INTERNAL_DEMO_CHAT_HTML = """<!doctype html>
 
         // 2. 상태 초기화 — 이전 계약의 상태는 하나도 넘기지 않는다(RESET_PREVIOUS_CONTRACT_STATE).
         _lastStartedHead = file ? null : text.slice(0, 200);
+        _lastSubmittedHints = {ct: contractType, rf: reviewFocus};
         ctx = { entity, contract_type: contractType, text, filename: null, session_id: null, review_focus: reviewFocus || null };
         questions = [];
         qIndex = 0;
