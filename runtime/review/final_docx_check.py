@@ -51,7 +51,7 @@ _QUOTES_CMP = str.maketrans({"“": '"', "”": '"', "‘": "'", "’": "'", "�
 
 def _canon_cmp(v: Any) -> str:
     """대조용 — 공백을 모두 빼고 굽은·곧은 따옴표를 같게 본다(PDF 원문은 곧은 따옴표, 수정 문구는 굽은 따옴표인 경우)."""
-    return re.sub(r"\s+", "", str(v or "").translate(_QUOTES_CMP))
+    return re.sub(r"[\s\u200b\u200c\u200d\u2060\ufeff\u00ad]+", "", str(v or "").translate(_QUOTES_CMP))
 
 
 def _ws(v: Any) -> str:
@@ -178,6 +178,10 @@ def check_docx(accepted: list[str], original: list[str], *, labels: list[str], l
     flat_acc = _ws(" ".join(_RX_LEAD_NO.sub("", p) for p in accepted))
     # 공백을 모두 뺀 대조 — PDF 변환본은 낱말 안 줄바꿈 공백("소 유권")을 원문 그대로 두고 수정 문구를 넣는다(docx_splice.respace)
     nospace_acc = _canon_cmp(flat_acc)
+    # 두 단락에 걸친 수정 문구("… clause 4.3. 5.4. If the Client …")는 가운데 단락 번호가 남아 있다 — 번호를 떼지 않은 본문과도
+    # 대조한다(2026-12-17 실측: 반영된 문구를 '수정본에 없음' 으로 보고 전달본에서 거뒀다)
+    flat_raw = _ws(" ".join(accepted))
+    nospace_raw = _canon_cmp(flat_raw)
     seen: set[int] = set()
     for cr in list(live) + list(shown or []):
         if id(cr) in seen:
@@ -186,7 +190,9 @@ def check_docx(accepted: list[str], original: list[str], *, labels: list[str], l
         rep = _strip_display_markers(_proposal_text(cr))
         for line in [ln for ln in rep.split("\n") if len(ln.strip()) >= 15]:
             _ln = _ws(_RX_LEAD_NO.sub("", line))
-            if _ln not in flat_acc and _canon_cmp(_ln) not in nospace_acc:
+            _raw = _ws(line)
+            if _ln not in flat_acc and _canon_cmp(_ln) not in nospace_acc \
+                    and _raw not in flat_raw and _canon_cmp(_raw) not in nospace_raw:
                 probs.append({"code": "NOT_IN_DOCX", "where": _s(cr.get("display_path")),
                               "detail": f"검토서 수정 문구가 수정본에 없음: {line[:60]}", "token": line, "owner": _s(cr.get("clause_id"))})
                 break

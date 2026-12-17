@@ -92,11 +92,21 @@ _CANON = str.maketrans({"“": '"', "”": '"', "„": '"', "＂": '"', "‘": "
                         "］": "]", "，": ",", "．": ".", "：": ":", "；": ";", "￦": "₩", "\\": "₩"})
 
 
+_LIGATURES = {"ﬀ": "ff", "ﬁ": "fi", "ﬂ": "fl", "ﬃ": "ffi", "ﬄ": "ffl", "ﬅ": "st", "ﬆ": "st"}
+_INVISIBLE = frozenset("\u200b\u200c\u200d\u2060\ufeff\u00ad\u180e")
+
+
 def _canon_chars(text: str) -> list[tuple[str, int]]:
     """공백을 빼고 표기 차이를 맞춘 글자 목록 [(글자, 원래 위치)] — 원문자 ①~⑳ 은 숫자로 편다(PDF 가 숫자로 돌려주는 경우)."""
     out: list[tuple[str, int]] = []
     for i, ch in enumerate(text):
-        if ch.isspace():
+        # 보이지 않는 글자(zero-width space 등)는 isspace() 가 False 라 따로 뺀다 — 원본 PDF 의 "5.3.\u200b" 같은
+        # 조항 번호 뒤 숨은 글자 때문에 수정 위치를 못 찾던 문제(2026-12-17 실측)
+        if ch.isspace() or ch in _INVISIBLE:
+            continue
+        if ch in _LIGATURES:  # PDF 합자(ﬁ·ﬀ·ﬂ …)는 낱자로 편다 — Word 쪽은 낱자라 일치하지 않았다
+            for d in _LIGATURES[ch]:
+                out.append((d, i))
             continue
         if "①" <= ch <= "⑳":
             for d in str(ord(ch) - ord("①") + 1):
@@ -239,8 +249,12 @@ def build_pdf_redline(pdf_bytes: bytes, redline_docx: bytes, *, author: str = "�
     gl_native = _glyphs(src)
     # 내용 순서가 읽는 순서와 다른 PDF(덧씌운 글자·나중에 그린 표 등) — 쪽·줄·왼쪽부터 다시 세운 글자열로도 찾는다
     gl_sorted = _reading_order(gl_native)
-    streams = [(gl_native, "".join(g.ch for g in gl_native)), (gl_sorted, "".join(g.ch for g in gl_sorted))]
-    cursors = [0, 0]
+    # 쪽 위·아래 여백의 머리글·쪽 번호를 뺀 글자열 — 쪽을 넘어가는 조항은 중간에 "7" 같은 쪽 번호가 끼어 일치하지 않았다
+    heights = [pg.rect.height for pg in src]
+    gl_body = [g for g in gl_native if 0.06 * heights[g.page] < (g.bbox[1] + g.bbox[3]) / 2 < 0.94 * heights[g.page]]
+    streams = [(gl_native, "".join(g.ch for g in gl_native)), (gl_sorted, "".join(g.ch for g in gl_sorted)),
+               (gl_body, "".join(g.ch for g in gl_body))]
+    cursors = [0] * len(streams)
     gl = gl_native
     paras = read_redline(redline_docx)
     marks: list[Mark] = []

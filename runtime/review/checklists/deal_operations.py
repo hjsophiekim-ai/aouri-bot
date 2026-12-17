@@ -1,0 +1,329 @@
+"""거래 운영 장치 점검과 우선순위 정리 — 사내변호사처럼 계약을 처음부터 끝까지 굴려 본다(2026-12-17 지시).
+
+실측(해외 디자인 에이전시 계약): 엔진은 조항별 쟁점(면책·지식재산·홍보)을 잘 찾았지만, 실무 사내변호사가 먼저 거는 장치 —
+중도금·잔금의 검수·승인 연동, 확정 납기와 지체상금, 하자 보완 절차, 해외 송금을 고려한 지급기한, 예비비·실비 한도,
+상대방 본국법·본국 법원 대신 중립 중재 — 를 빠뜨렸고, 쟁점 21개를 비슷한 무게로 늘어놓았다.
+
+여기서 하는 일(결정적):
+  1) `operations_gaps` — 우리가 대금을 내는 계약에서 장치가 계약서에 없고 엔진 쟁점도 다루지 않은 것을 찾는다.
+     엔진에 다시 맡길 보완 지시(`ops_followup_focus`)를 만든다 — 문구는 엔진이 계약서 표현에 맞춰 쓴다.
+  2) `prioritize` — 필수·권장 수정이 많으면 1순위(돈·권리·일정·사업부 요청)가 아닌 권장수정을 '기타 정리'(LOW)로 내리고,
+     확인 질문을 서명 전에 꼭 필요한 5개로 줄인다. 지우지 않는다 — 변경추적본에는 그대로 남는다.
+"""
+from __future__ import annotations
+
+import re
+from typing import Any
+
+MAX_NEGOTIATION_ITEMS = 10
+MAX_MINOR_ITEMS = 4
+MAX_CONFIRM_QUESTIONS = 5
+
+_I = re.I
+
+
+def _s(v: Any) -> str:
+    return "" if v is None else str(v)
+
+
+def we_pay(out: dict[str, Any], contract_text: str) -> bool:
+    """우리가 상대방에게 대금을 내는 거래인가 — 엔진이 정리한 돈의 흐름(payer/payee)으로 본다(언어 무관)."""
+    from runtime.review.direction_gate import resolve_party_label
+
+    o = _s((out.get("our_party") or {}).get("label"))
+    role = _s((out.get("our_party") or {}).get("role"))
+    if re.search(r"공급자|제공자|수급인|수탁자|판매자|매도인|라이선서|licensor|supplier|vendor|agency|contractor", role, _I) \
+            and not re.search(r"고객|이용자|발주|구매|위탁자|client|customer|buyer|licensee", role, _I):
+        return False
+    names = {x for x in (o, resolve_party_label(o, contract_text)) if x}
+    bare = {re.sub(r"\s*[(（].*$", "", n).strip(" “”\"'") for n in names}
+    names |= {b for b in bare if b}
+    flows = [f for f in out.get("money_flows") or [] if isinstance(f, dict) and not f.get("pass_through")]
+    ours_pay = sum(1 for f in flows if any(n and n in _s(f.get("payer")) for n in names))
+    ours_get = sum(1 for f in flows if any(n and n in _s(f.get("payee")) for n in names))
+    if ours_pay or ours_get:
+        return ours_pay > ours_get
+    return bool(re.search(r"고객|이용자|발주|구매|위탁자|도급인|client|customer|buyer|licensee", role, _I))
+
+
+# ── 장치별 판정: (있는가, 엔진이 다뤘는가) ─────────────────────────────────────────
+
+_PAY_SENT = re.compile(r"[^.\n。]*(?:invoice|instal(?:l)?ment|payment|pay\b|청구|지급|선급금|착수금|중도금|잔금)[^.\n。]*"
+                       r"(?:\d+\s*%|EUR|USD|KRW|원|€|\$)[^.\n。]*", _I)
+_SCHED_HEAD = re.compile(r"(?:invoic\w*|payment|billing)\s+(?:schedule|plan|terms)|(?:지급|청구|대금)\s*(?:일정|조건|방법)", _I)
+_ACCEPT = re.compile(r"accept|approv|sign[- ]?off|검수|승인|합격|인수", _I)
+_SOFT_DUE = re.compile(r"\b(?:indicative(?:ly)?|approximately|approx\.|estimated|tentative(?:ly)?|target(?:ed)?)\b[^.\n]{0,80}"
+                       r"(?:deliver|complet|launch|deadline|end of)"
+                       r"|(?:deliver\w*|completion|delivery date)[^.\n]{0,60}\b(?:indicative(?:ly)?|approximately|estimated|tentative)"
+                       r"|(?:납품|완료|준공|인도)\s*(?:일|기한|시기)?[^.\n]{0,30}(?:예정|목표|잠정|약\s*\d)", _I)
+_LD = re.compile(r"liquidated damages|delay (?:penalt|damages)|late delivery (?:penalt|charge)|service credit|"
+                 r"지체\s*상금|지연\s*배상|지체\s*배상|지연\s*손해금", _I)
+_DELIVERY = re.compile(r"deliver|milestone|deadline|납품|납기|인도|완료\s*기한", _I)
+_DEFECT_BAR = re.compile(r"cannot\s+make\s+any\s+claims?\s+based\s+on\s+defects|no\s+(?:obligation|liability)\s+as\s+to\s+(?:results|defects)|"
+                         r"하자[^.\n]{0,20}(?:청구할 수 없|책임을 지지 않)", _I)
+_NOTICE_SHORT = re.compile(r"within\s+(?:one|two|three|four|five|six|seven|[1-7])\s+(?:\(\d\)\s*)?(?:business\s+|working\s+)?days?"
+                           r"[\s\S]{0,200}?(?:forfeit|lose|waive)|"
+                           r"(?:[1-7])\s*일\s*(?:이내|내)[^.\n]{0,60}(?:상실|청구할 수 없)", _I)
+_COSTS = re.compile(r"expenses?|travel|accommodation|buffer|contingenc|out[- ]of[- ]pocket|실비|출장비|여비|예비비|추가\s*비용", _I)
+_CAP = re.compile(r"\bcap(?:ped)?\b|not (?:to )?exceed|maximum|up to (?:EUR|USD|€|\$)|한도|초과하지|상한", _I)
+_NET = re.compile(r"net\s+(\d{1,2})\s+days|within\s+(\d{1,2})\s+(?:calendar\s+)?days\s+(?:of|after|from)[^.\n]{0,30}invoice|"
+                  r"(?:청구서|세금계산서)[^.\n]{0,30}?(\d{1,2})\s*일\s*(?:이내|내)", _I)
+_NO_REFUND = re.compile(r"(?:will|shall) not be refunded|non-refundable|no refund|환불하지\s*않|반환하지\s*않|반환\s*청구할\s*수\s*없", _I)
+#: 준거법 — "subject to Danish Law", "governed by the laws of Denmark", "준거법은 독일법" (법 이름이 있어야 한다:
+#: "subject to the Client's approval" 을 준거법으로 읽지 않게)
+_LAW = re.compile(r"(?:subject to|governed by|construed in accordance with)\s+(?:the\s+)?([A-Z][a-z]+)\s+[Ll]aws?\b"
+                  r"|(?:governed by|subject to|construed in accordance with)\s+the\s+laws?\s+of\s+(?:the\s+)?([A-Z][A-Za-z]+(?:\s+[A-Z][a-z]+)*)"
+                  r"|준거법은\s*([가-힣]+?)\s*법")
+_KOREA = re.compile(r"Korea|Republic of Korea|대한민국|한국", _I)
+_NEUTRAL = re.compile(r"Singapore|Hong Kong|SIAC|HKIAC|ICC|arbitration", _I)
+
+
+def _key(v: Any) -> str:
+    return re.sub(r"[\W_]+", "", _s(v)).lower()
+
+
+def _sentences_with(rx: re.Pattern[str], text: str) -> list[str]:
+    """rx 가 든 문장. 조항 번호·소수("4.3", "5.4.")의 점에서는 문장을 끊지 않는다."""
+    masked = re.sub(r"(?<=\d)\.(?=\d)|(?<=\b\d)\.(?=\s)|(?<=\b\d\d)\.(?=\s)", "\x00", text)
+    # PDF 추출문은 문장 중간에 줄바꿈이 있다("cannot make any\nclaims") — 빈 줄만 문장 경계로 본다(길이는 그대로)
+    masked = re.sub(r"(?<!\n)\n(?!\n)", " ", masked)
+    out = []
+    for m in re.finditer(rf"[^.\n。]*(?:{rx.pattern})[^.\n。]*", masked, rx.flags):
+        out.append(text[m.start():m.end()])
+    return out
+
+
+def _handled(out: dict[str, Any], repl_rx: str, anchors: list[str] | None = None) -> bool:
+    """엔진 수정 문구가 그 장치를 넣었는가 — 수정 문구(replacement)에 장치가 있고, 고칠 문장이 정해진 장치면 그 문장을 고칠 때만.
+    제목·설명에 낱말이 있다는 것만으로는 다룬 것으로 보지 않는다(2026-12-17: '30일'·'Korea' 가 다른 쟁점에 있어 놓쳤다)."""
+    # 짧은 기준 문장(청구 일정표의 "January 8, 2027: 50%")도 그 줄을 고쳐야 다룬 것이다
+    akeys = [k for k in (_key(a) for a in anchors or []) if len(k) >= 8]
+    for it in out.get("issues") or []:
+        rw = it.get("rewrite") or {}
+        repl = _s(rw.get("replacement_text"))
+        if not repl.strip() or not re.search(repl_rx, repl, _I):
+            continue
+        if anchors is None:
+            return True
+        tk = re.sub(r"^\d+", "", _key(rw.get("target_text")))
+        if tk and any(a[:30] in tk or tk[:30] in a for a in (re.sub(r"^\d+", "", k) for k in akeys)):
+            return True
+    return False
+
+
+def operations_gaps(out: dict[str, Any], contract_text: str) -> list[dict[str, str]]:
+    """우리가 대금을 내는데 계약서에 없고 엔진도 다루지 않은 운영 장치. [{key, label, ask}]"""
+    text = _s(contract_text)
+    if not text.strip() or not we_pay(out, text):
+        return []
+    gaps: list[dict[str, str]] = []
+
+    def add(key: str, label: str, ask: str, repl_rx: str, anchors: list[str] | None = None) -> None:
+        if not _handled(out, repl_rx, anchors):
+            gaps.append({"key": key, "label": label, "ask": ask})
+
+    pay = [m.group(0) for m in _PAY_SENT.finditer(text)]
+    # 표 형태의 청구 일정("INVOICING SCHEDULE" 아래 "January 8, 2027: 50%") — 머리글 아래 줄도 대금 문장이다
+    for h in _SCHED_HEAD.finditer(text):
+        for ln in text[h.end():h.end() + 600].split("\n")[:9]:
+            if re.search(r"\d+\s*%|(?:EUR|USD|KRW|€|\$)\s*[\d,]+|[\d,]+\s*원", ln):
+                pay.append(ln.strip())
+    unlinked = [p for p in pay if not _ACCEPT.search(p)]
+    if pay and len(unlinked) >= max(1, len(pay) // 2):
+        add("ACCEPT-PAY", "대금 청구가 날짜·착수만 기준이고 우리 검수·승인과 연결되지 않음",
+            "중도금·잔금은 해당 산출물을 우리가 검수·승인한 뒤에만 청구하고, 착수금은 서명·실제 착수 후 청구하게 하라. "
+            "승인 대상 산출물이 납품 목록에 없으면 함께 넣고, 청구서에 증빙을 붙이게 하라. 청구 일정표의 각 줄을 고친다.",
+            r"accept|approv|검수|승인", unlinked)
+    soft = _sentences_with(_SOFT_DUE, text)
+    if soft:
+        add("FIRM-DUE", "납기가 '예정·indicatively' 로만 적혀 지연 여부를 판단할 수 없음",
+            "예정 납기를 확정일로 바꾸고, 변경은 양측 사전 서면 합의로만 하게 하라(날짜가 계약서·일정표에 있으면 그 날짜를 쓴다).",
+            r"shall (?:deliver|complete)|no later than|deadline|확정|까지\s*(?:납품|완료|인도)", soft)
+    if _DELIVERY.search(text) and not _LD.search(text):
+        add("DELAY-LD", "상대방 귀책 지연에 대한 배상(지체상금) 장치가 없음",
+            "상대방 귀책으로 최종 납품이 늦어지면 지체상금(일 비율·상한은 정해지지 않았으면 [ ])을 내고, 미지급 대금에서 공제할 수 있게 "
+            "하는 조항을 넣어라. 우리 귀책·불가항력 기간은 뺀다.",
+            r"liquidated|지체\s*상금|delay[^.]{0,30}damages|per (?:calendar )?day of delay")
+    bars = _sentences_with(_DEFECT_BAR, text) + _sentences_with(_NOTICE_SHORT, text)
+    if bars:
+        add("DEFECT-REMEDY", "하자 청구 배제·짧은 통지 실권으로 결과물 품질을 다툴 수 없음",
+            "합의한 요건에 못 미치면 무상 보완을 요구할 수 있게 하고, 보완 기한을 넘기면 감액·제3자 보완 비용 청구·해지를 할 수 있게 하라. "
+            "통지 기간은 검수에 필요한 기간으로 늘려라.",
+            r"remed|correct|claim|보완|청구", bars)
+    costs = [c for c in _sentences_with(_COSTS, text) if not _CAP.search(c)]
+    if costs and not any(_CAP.search(c) for c in _sentences_with(_COSTS, text)):
+        add("COST-CAP", "실비·예비비·추가 비용에 사전 승인 한도가 없음",
+            "실비·예비비·추가 업무 비용은 우리 사전 서면 승인분만, 총한도(값이 정해지지 않았으면 [ ])와 영수증 정산으로 청구하게 하라. "
+            "상대방 귀책 지연·오류 수정 비용은 청구할 수 없게 하라.",
+            r"\bcap|한도|not (?:to )?exceed|초과", costs)
+    for m in _NET.finditer(text):
+        days = next((int(g) for g in m.groups() if g), 0)
+        if 0 < days < 30:
+            add("PAY-TERM", f"지급기한이 {days}일로 짧아 내부 결재·해외 송금 시간이 부족함",
+                f"지급기한을 정확한 청구서와 증빙을 받은 날부터 30일로 늘리고(원문 '{m.group(0)}'), 이 기한과 맞지 않는 독촉 수수료·지연 가산금 "
+                "문구를 함께 정리하라.",
+                r"\b(?:30|thirty)\b|30\s*일", _sentences_with(re.compile(re.escape(m.group(0)), _I), text))
+            break
+    norefund = _sentences_with(_NO_REFUND, text)
+    if norefund:
+        add("TERM-SETTLE", "중도 종료 시 이미 낸 돈을 돌려받지 못함",
+            "우리 임의해지 시 수행분만 합의 예산에 비례해 정산하고 초과분은 반환하게 하라. 상대방 위반으로 해지하면 우리가 승인한 부분만 "
+            "정산하고 초과분 반환, 미완성 작업물 인도와 무상 사용권, 손해배상 청구권 유지를 넣어라.",
+            r"refund|반환|pro rata|비례", norefund)
+    law = _LAW.search(text)
+    lname = next((g for g in law.groups() if g), "") if law else ""
+    if law and not _KOREA.search(lname) and not _NEUTRAL.search(text):
+        add("DISPUTE", f"상대방 쪽 준거법({lname})·법원으로 분쟁을 해결하게 되어 있음",
+            "준거법·분쟁 해결을 중립적인 방식(예: 싱가포르법·SIAC 중재, 중재지·언어·중재인 수 명시)이나 우리 쪽 관할로 바꾸고, "
+            "한쪽만 관할을 고를 수 있는 문구를 지워라.",
+            r"arbitrat|중재|Singapore|싱가포르|laws? of (?:the )?(?:Republic of )?Korea|대한민국\s*법",
+            _sentences_with(re.compile(re.escape(law.group(0))), text)
+            + _sentences_with(re.compile(r"\bcourts?\b|venue|jurisdiction|법원|관할", _I), text))
+    return gaps
+
+
+def ops_followup_focus(review_focus: str, gaps: list[dict[str, str]]) -> str:
+    lines = "\n".join(f"- [{g['key']}] {g['label']} → {g['ask']}" for g in gaps)
+    return ((review_focus or "").rstrip() + "\n\n" if review_focus else "") + (
+        "[거래 운영 장치 보완 지시 — 절차 지침 원칙 26] 앞선 검토는 조항별 쟁점은 다뤘지만, 이 거래를 서명부터 분쟁까지 굴려 볼 때 "
+        "아래 장치가 계약서에 없거나 약한데 쟁점으로 다루지 않았다. 이번에는 아래 항목만 쟁점으로 써라. 각 쟁점은 계약서의 해당 문장을 "
+        "`target_text` 로 그대로 복사해 고치거나(없으면 `location` 에 넣을 조·항을 적고 새 항으로), 계약서 언어로 바로 넣을 완성 문구를 쓴다. "
+        "앞선 검토가 이미 고친 문장은 다시 고치지 말고, 같은 문장을 고쳐야 하면 그 쟁점과 합칠 수 있도록 같은 문장 전체를 다시 쓴다. "
+        "정해지지 않은 상업 조건 값은 [ ] 로 둔다. 질문 답변과 다른 조의 쟁점은 다시 쓰지 않는다(answers·clause_sweep 은 빈 배열). "
+        "각 쟁점의 `id` 에는 아래 항목 표시(예: DELAY-LD)를 그대로 쓰고, 한 항목을 여러 문장에서 고치면 같은 표시를 쓴 쟁점을 "
+        "문장마다 둔다.\n"
+        + lines)
+
+
+def ops_issue_ids(issues: list[dict[str, Any]], gaps: list[dict[str, str]]) -> list[dict[str, Any]]:
+    """보완 쟁점 번호: 항목마다 OP{n}, 한 항목의 여러 문장 수정은 OP{n}a·OP{n}b — 앞선 쟁점 번호와 겹치지 않고, 전달본에서
+    한 쟁점으로 묶인다(group_for_brief)."""
+    keys = [g["key"] for g in gaps]
+    by_key: dict[int, list[dict[str, Any]]] = {}
+    extra: list[dict[str, Any]] = []
+    for it in issues:
+        iid = _s(it.get("id")).upper()
+        k = next((n for n, key in enumerate(keys, 1) if key in iid), 0)
+        (by_key.setdefault(k, []) if k else extra).append(dict(it))
+    out: list[dict[str, Any]] = []
+    for k in sorted(by_key):
+        grp = by_key[k]
+        for j, it in enumerate(grp):
+            it["id"] = f"OP{k}" + ("abcdefghij"[j] if len(grp) > 1 else "")
+            out.append(it)
+    for j, it in enumerate(extra, 1):
+        it["id"] = f"OP{len(keys) + j}"
+        out.append(it)
+    return out
+
+
+# ── 우선순위 ─────────────────────────────────────────────────────────────────────
+
+_P1 = re.compile(r"대금|지급|청구|검수|승인|정산|환불|반환|책임|배상|면책|한도|상한|지식재산|저작권|소유|귀속|이용|사용권|해지|종료|"
+                 r"납기|납품|지체|지연|비밀|홍보|경업|경쟁|침해|보증|당사자|법인|"
+                 r"pay|invoice|accept|liab|indemn|cap|intellectual|copyright|own|licen|terminat|deliver|delay|confiden|infring", _I)
+
+
+def _base(iid: str) -> str:
+    """같은 쟁점의 나뉜 수정("I-06a"·"I-06b") — 한 쟁점으로 센다."""
+    return re.sub(r"(?<=\d)[a-z]$", "", _s(iid))
+
+
+_RX_PARTY_FIX = re.compile(r"당사자|법인|legal entity|party name", _I)
+
+
+def _always(iid: str, requested: set[str], title: str = "") -> bool:
+    """분량과 관계없이 남기는 쟁점: 사업부 요청과 연결된 것(나뉜 수정 포함), 체결 전 필수 정정(당사자·별첨),
+    거래 운영 장치 보완(원칙 26 — 실무에서 실제로 다투는 지점이라 검토 지시로 반드시 다룬다)."""
+    return (_base(iid) in requested or iid in requested or iid.startswith(("ENT-", "ATT-", "OP"))
+            or bool(_RX_PARTY_FIX.search(title)))
+
+
+def _score(it: dict[str, Any], requested: set[str]) -> int:
+    """실무상 실제로 문제될 순서 — 돈·권리·일정의 HIGH > 그 밖의 HIGH > 돈·권리·일정의 MEDIUM > 그 밖."""
+    head = " ".join(_s(it.get(k)) for k in ("title", "clause_title"))
+    risk = _s(it.get("risk"))
+    if _always(_s(it.get("id")), requested, head):
+        return 100
+    p1 = bool(_P1.search(head))
+    if risk == "HIGH" and p1:
+        return 80
+    if risk == "HIGH":
+        return 60
+    if p1:
+        return 50
+    return 30
+
+
+def prioritize(out: dict[str, Any]) -> dict[str, Any]:
+    """사내변호사의 선별(2026-12-17 지시: "사업부 요청은 반드시, 나머지는 실무상 실제로 문제될 것만").
+
+    - 사업부 요청과 연결된 쟁점(나뉜 수정 포함)·당사자 정정·운영 장치 보완은 항상 남긴다.
+    - 그 밖의 협상 요구(HIGH·MEDIUM 의 필수·권장수정)는 쟁점 단위(나뉜 수정은 하나)로 실무 순위를 매겨, 전체가
+      MAX_NEGOTIATION_ITEMS 쟁점을 넘으면 낮은 것부터 '기타 정리'(LOW)로 내린다 — 변경추적본에는 남는다.
+    - 엔진이 처음부터 LOW 로 본 정리 항목은 MAX_MINOR_ITEMS 건까지만 보내고 나머지는 뺀다(법무 기록 triage).
+    - 확인 질문은 서명 전에 꼭 필요한 MAX_CONFIRM_QUESTIONS 개.
+    """
+    issues = [dict(it) for it in out.get("issues") or []]
+    requested = {_s(i) for a in out.get("answers") or [] if isinstance(a, dict) for i in a.get("issue_ids") or []}
+    requested |= {_base(i) for i in requested}
+    orig_low = {id(it) for it in issues if _s(it.get("risk")) == "LOW"}
+
+    def negotiable(it: dict[str, Any]) -> bool:
+        return _s(it.get("risk")) in ("HIGH", "MEDIUM") and _s(it.get("action_type")) in ("필수수정", "권장수정")
+
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for it in issues:
+        if negotiable(it):
+            groups.setdefault(_base(_s(it.get("id"))), []).append(it)
+    fixed = [g for g in groups if any(_always(_s(it.get("id")), requested, _s(it.get("title"))) for it in groups[g])]
+    rest = [g for g in groups if g not in fixed]
+    rest.sort(key=lambda g: -max(_score(it, requested) for it in groups[g]))
+    room = max(0, MAX_NEGOTIATION_ITEMS - len(fixed))
+    demoted: list[str] = []
+    for g in rest[room:]:
+        for it in groups[g]:
+            it["risk"] = "LOW"
+            demoted.append(_s(it.get("id")))
+    # 엔진이 처음부터 정리 수준으로 본 항목은 몇 건만 — 실익이 작은 수정을 상대방에게 줄줄이 보내지 않는다
+    minor = [it for it in issues if id(it) in orig_low and _s(it.get("action_type")) in ("필수수정", "권장수정")
+             and not _always(_s(it.get("id")), requested, _s(it.get("title")))]
+    drop = {id(it) for it in minor[MAX_MINOR_ITEMS:]}
+    dropped = [_s(it.get("id")) for it in issues if id(it) in drop]
+    issues = [it for it in issues if id(it) not in drop]
+    qs = [q for q in out.get("confirm_questions") or [] if _s(q).strip()]
+    res = {**out, "issues": issues, "confirm_questions": qs[:MAX_CONFIRM_QUESTIONS]}
+    if demoted or dropped or len(qs) > MAX_CONFIRM_QUESTIONS:
+        res["triage"] = {"demoted_to_low": demoted, "dropped_minor": dropped,
+                         "questions_dropped": qs[MAX_CONFIRM_QUESTIONS:]}
+    return res
+
+
+def group_for_brief(clause_results: list[dict[str, Any]]) -> list[str]:
+    """한 쟁점을 여러 문장에서 고친 수정("I-08a"·"I-08b"·"I-08c")은 사업팀 전달본에서 한 쟁점으로 묶는다 — 쟁점 수가 문장 수만큼
+    늘어 26건처럼 보이던 문제(2026-12-17 실측). 대표 항목 아래 수정 문구로 함께 싣고(translation_ids / brief_merge_into),
+    변경추적본에는 각 수정이 그대로 들어간다. 협상 대상(HIGH·MEDIUM)끼리만 묶고, 기타 정리(LOW)는 한 줄씩 둔다."""
+    rank = {"HIGH": 0, "MEDIUM": 1}
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for cr in clause_results:
+        if not isinstance(cr, dict) or _s(cr.get("risk_tier")) not in rank or cr.get("brief_merge_into"):
+            continue
+        cid = _s(cr.get("clause_id"))
+        if not re.search(r"\d[a-z]$", cid):
+            continue
+        groups.setdefault(_base(cid), []).append(cr)
+    merged: list[str] = []
+    for base, crs in groups.items():
+        if len(crs) < 2:
+            continue
+        crs.sort(key=lambda c: (rank[_s(c.get("risk_tier"))], _s(c.get("clause_id"))))
+        main, subs = crs[0], crs[1:]
+        titles = list(dict.fromkeys(_s(c.get("issue_title")).strip() for c in crs if _s(c.get("issue_title")).strip()))
+        if len(titles) > 1:
+            main["issue_title"] = " · ".join(titles[:3]) + (f" 외 {len(titles) - 3}건" if len(titles) > 3 else "")
+        main["translation_ids"] = list(dict.fromkeys([*(main.get("translation_ids") or []),
+                                                      *(_s(c.get("clause_id")) for c in subs)]))
+        for c in subs:
+            c["brief_merge_into"] = _s(main.get("clause_id"))
+        merged.append(f"{base}: {_s(main.get('clause_id'))} ← {', '.join(_s(c.get('clause_id')) for c in subs)}")
+    return merged

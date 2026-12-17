@@ -256,6 +256,27 @@ def review(*, contract_text: str, entity: str, review_focus: str, answers: dict[
             challenge = {"added": len(out.get("issues") or []) - n0}
         except Exception as exc:  # noqa: BLE001 - 재검토 실패는 1차 결과를 버리지 않는다
             challenge = {"error": str(exc)[:300]}
+    # 거래 운영 장치(검수 연동 대금·확정 납기·지체상금·하자 보완·비용 한도·지급기한·종료 정산·중립 분쟁 해결) — 우리가 대금을 내는
+    # 계약에서 계약서에 없고 엔진도 다루지 않았으면 그 항목만 다시 맡겨 문구까지 받는다(절차 지침 원칙 26, 2026-12-17)
+    from runtime.review.checklists.deal_operations import operations_gaps, ops_followup_focus, prioritize
+
+    operations = None
+    if not first_only:
+        gaps = operations_gaps(out, contract_text)
+        if gaps:
+            try:
+                n0 = len(out.get("issues") or [])
+                rec4 = call(review_focus=ops_followup_focus(review_focus, gaps), **kw)
+                # 보완 쟁점은 OP 번호로 — 엔진이 앞선 쟁점과 겹치는 번호("I-03a")를 쓰면 다른 쟁점의 나뉜 수정으로 읽혔다
+                from runtime.review.checklists.deal_operations import ops_issue_ids
+
+                ops_out = {**rec4["output"], "issues": ops_issue_ids(rec4["output"].get("issues") or [], gaps)}
+                out = _merge(out, ops_out, prefix="OP")
+                usd += float(rec4.get("usd") or 0.0)
+                secs += float(rec4.get("seconds") or 0.0)
+                operations = {"asked": [g["key"] for g in gaps], "added": len(out.get("issues") or []) - n0}
+            except Exception as exc:  # noqa: BLE001 - 보완 실패는 앞선 결과를 버리지 않는다
+                operations = {"asked": [g["key"] for g in gaps], "error": str(exc)[:300]}
     still = [k for k in arts if k not in swept_keys(out.get("clause_sweep"))]
     # 우리가 임차인인 임대차: 보증금 담보권(전세권·근저당권) 설정 조항이 없으면 엔진이 빠뜨려도 신설 쟁점을 낸다(2026-12-08)
     from runtime.review.checklists.lease_deposit_security import ensure_deposit_security
@@ -270,6 +291,10 @@ def review(*, contract_text: str, entity: str, review_focus: str, answers: dict[
 
     out = ensure_our_termination(out, contract_text)
     # 모든 계약: 본문이 인용한 별첨이 없거나 "추후 변경 예정" 같은 미확정 문구가 남으면 체결 전 확인 쟁점을 낸다(2026-12-10)
+    # 모든 계약: 사업부가 이미 답한 사실(계약 법인 등)은 다시 묻지 않고 계약서에 바로 반영한다(2026-12-17)
+    from runtime.review.checklists.answered_facts import ensure_answered_facts
+
+    out = ensure_answered_facts(out, contract_text, answers, review_focus or "")
     from runtime.review.checklists.attachments import ensure_attachments
 
     out = ensure_attachments(out, contract_text)
@@ -278,11 +303,18 @@ def review(*, contract_text: str, entity: str, review_focus: str, answers: dict[
     from runtime.review.checklists.provider_exposure import ensure_exposure
 
     out = ensure_exposure(out, contract_text)
+    # 사내변호사의 우선순위 — 협상 요구를 사업팀이 쓸 분량으로, 확인 질문은 서명 전에 꼭 필요한 것만(원칙 27, 2026-12-17)
+    out = prioritize(out)
     # 사용자 답변·요청·계약서 메모에 나온 값은 지어낸 숫자가 아니다 — 빈칸으로 바꾸지 않는다
     allowed = "\n".join([review_focus or "", *[str(v) for v in (answers or {}).values()], *notes])
     pr = P.to_review(out, contract_text=contract_text, allowed_text=allowed)
+    # 한 쟁점의 여러 문장 수정은 전달본에서 한 쟁점으로(쟁점 수를 문장 수로 세지 않는다 — 원칙 27, 2026-12-17)
+    from runtime.review.checklists.deal_operations import group_for_brief
+
+    grouped = group_for_brief(pr.clause_results)
     coverage = {"articles": len(arts), "judged": len(arts) - len(still),
                 "unjudged": [_label(k) for k in still], "followup": followup, "senior_challenge": challenge,
+                "operations": operations, "triage": out.get("triage"), "grouped": grouped,
                 "stage": "first" if first_only else "full"}
     pr.meta["prototype"]["sweep_coverage"] = coverage
     return {"result": pr, "output": out, "coverage": coverage, "usd": round(usd, 4), "seconds": round(secs, 1),

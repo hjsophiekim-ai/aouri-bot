@@ -12,9 +12,11 @@ from typing import Any
 ISSUE_PREFIX = "ATT"
 
 _KIND = r"(?:별첨|별지|첨부|부속서|Annex|Appendix|Schedule|Exhibit|Attachment)"
-_NUM = r"(?:\d{1,2}|[A-Z]|[一二三四五六七八九十]|[①-⑩])"
-#: 본문 인용 — "별첨 2 기재", "'별첨 2'", "Schedule A"
-_RX_REF = re.compile(rf"({_KIND})\s*(?:제\s*)?({_NUM})(?:\s*호)?", re.I)
+# 영문 기호는 대문자 한 글자이고 뒤에 글자가 붙지 않아야 한다 — "INVOICING SCHEDULE\nJanuary" 의 'J',
+# "schedule has been agreed" 의 'h' 를 별첨 이름으로 읽던 오탐(2026-12-17 실측)
+_NUM = r"(?:\d{1,2}(?!\d)|(?-i:[A-Z])(?![A-Za-z])|[一二三四五六七八九十]|[①-⑩])"
+#: 본문 인용 — "별첨 2 기재", "'별첨 2'", "Schedule A" (기호는 같은 줄에 있어야 한다)
+_RX_REF = re.compile(rf"({_KIND})[ \t\u00a0]*(?:제[ \t]*)?({_NUM})(?:[ \t]*호)?", re.I)
 #: 별첨 머리글 — 줄 맨 앞(괄호 허용)의 "[별첨1] 업무 내용", "별첨 2. 비용 내역", "<Schedule A>"
 _RX_HEAD = re.compile(rf"(?m)^[ \t]*[\[<〔【(（『「]?\s*({_KIND})\s*(?:제\s*)?({_NUM})(?:\s*호)?\s*[\]>〕】)）』」]?\s*(?:[.:：\-–—]|\s|$)", re.I)
 #: 미확정 문구
