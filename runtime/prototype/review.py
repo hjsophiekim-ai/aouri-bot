@@ -251,6 +251,24 @@ def _checklist_block() -> str:
     return "[유형별 필수 조항 체크리스트(절차 지침 원칙 9 에 따라 적용)]\n" + path.read_text(encoding="utf-8").strip()
 
 
+def _deletion_as_replace(target: str, contract_text: str) -> tuple[str, str]:
+    """삭제할 문장 앞의 같은 항 문장을 찾아 (앞 문장 + 삭제 문장, 앞 문장) 으로 — 앞 문장이 없으면 ("", "")."""
+    from runtime.review.checklists.provider_exposure import _sentences, paragraphs
+
+    key = re.sub(r"\s+", "", target)
+    for p in paragraphs(contract_text):
+        sents = _sentences(p["text"])
+        for i, s in enumerate(sents):
+            if re.sub(r"\s+", "", s) == key and i > 0:
+                return sents[i - 1] + " " + s, sents[i - 1]
+    return target, ""
+
+
+def _bare_party(label: str) -> str:
+    """'용역제공자(퍼시스)' → '용역제공자', '“Company”' → 'Company'."""
+    return re.sub(r"\s*[(（].*$", "", str(label or "")).strip(" ‘’'\"“”")
+
+
 def user_text(*, contract_text: str, entity: str, review_focus: str, answers: dict[str, Any], filename: str = "",
               notes: list[str] | None = None) -> str:
     parts = [f"[의뢰 회사(우리)] {entity or '(미지정 — 계약서에서 우리 쪽을 판단하고 근거를 our_party 에 적을 것)'}"]
@@ -582,8 +600,19 @@ def to_review(out: dict[str, Any], *, contract_text: str, allowed_text: str = ""
     from runtime.review.output_quality_gate import _in_source, source_key
 
     src = source_key(contract_text)
-    ours = expand_labels([_s((out.get("our_party") or {}).get("label"))], contract_text)
-    theirs = [x for x in expand_labels([_s(out.get("counterparty_label"))], contract_text) if x not in ours]
+    # 엔진 호칭은 "용역제공자(퍼시스)" 처럼 괄호 설명이 붙어 나온다 — 계약서의 "“용역제공자”는" 과 맞추려면 괄호를 뗀다.
+    # 떼지 않으면 우리 주어를 못 알아봐 우리에게 유리한 수정(기보유 지식재산 유보, 인격권 이용 축소)을 '우리 보호 삭제' 로
+    # 걷어 냈다(2026-12-16 실측, 컨설팅 용역계약).
+    from runtime.review.direction_gate import resolve_party_label
+
+    _o = resolve_party_label(_s((out.get("our_party") or {}).get("label")), contract_text)
+    _t = resolve_party_label(_s(out.get("counterparty_label")), contract_text)
+    from runtime.review.checklists.provider_exposure import we_are_customer
+    from runtime.review.direction_gate import narrows_their_liability
+
+    customer = bool(_o and _t and we_are_customer(contract_text, _o, _t, _s((out.get("our_party") or {}).get("role"))))
+    ours = expand_labels([x for x in (_o,) if x], contract_text)
+    theirs = [x for x in expand_labels([x for x in (_t,) if x], contract_text) if x not in ours]
     crs: list[dict[str, Any]] = []
     dropped: list[dict[str, str]] = []
     for n, it in enumerate(_split_issue_instructions(out.get("issues") or [], contract_text), 1):
@@ -598,6 +627,10 @@ def to_review(out: dict[str, Any], *, contract_text: str, allowed_text: str = ""
         rw = it.get("rewrite") or {}
         target = _s(rw.get("target_text")).strip()
         repl = _strip_dangling_quote(_s(rw.get("replacement_text")).strip(), target)
+        if target and not repl and _s(it.get("action_type")) in ("필수수정", "권장수정"):
+            # 문장 삭제 — 같은 항의 앞 문장까지 바꿀 대상으로 잡고 앞 문장만 남긴다(빈 수정 문구는 반영되지 않았다,
+            # 2026-12-16 실측: 위약벌 문장 삭제가 사라짐)
+            target, repl = _deletion_as_replace(target, contract_text)
         ri: dict[str, Any] | None = None
         if repl and (it.get("_split_unplaced") or has_meta_instruction(repl)):
             # 바꿀 자리를 못 찾은 분리 수정, 또는 작업 지시가 남은 문구 — 계약서에 넣지 않는다(쟁점·조치는 남긴다)
@@ -609,13 +642,27 @@ def to_review(out: dict[str, Any], *, contract_text: str, allowed_text: str = ""
             compliance = _s(it.get("compliance_basis")).strip()
             if ok and ours and not compliance:
                 # 법령 준수를 위해 우리 권리를 좁히는 수정(원칙 8)은 근거 법령이 있으면 '우리에게 불리' 로 걷어내지 않는다
-                ok = not check_added_text(_added_part(target, repl), contract_text=contract_text, ours=ours, theirs=theirs)
+                ok = not check_added_text(_added_part(target, repl), contract_text=contract_text, ours=ours, theirs=theirs,
+                                          original=target)
                 ok = ok and not check_weakening(target, repl, ours=ours, theirs=theirs)
+                if ok and customer and narrows_their_liability(target, repl, ours=ours, theirs=theirs):
+                    # 우리가 서비스를 받는 쪽인데 상대방(양쪽) 배상 범위를 줄이는 수정 — 우리가 받을 배상이 줄어든다
+                    # 쟁점 자체가 우리 쪽 이익과 반대라 전달본에서도 뺀다
+                    dropped.append({"id": iid, "why": "우리가 받는 쪽인데 상대방 배상 범위·한도를 줄이는 수정 — 쟁점째 뺌",
+                                    "quote": target[:80]})
+                    continue
             if ok:
                 repl, n_blank = blank_new_terms(repl, contract_text, allowed_text)
             if ok:
+                loc = _s(rw.get("location")) or _s(it.get("clause_path"))
+                m_new = re.match(r"\s*제\s*(\d+)\s*조\s*[(（\[]", repl) if not target else None
+                if m_new and not re.match(rf"\s*제\s*{int(m_new.group(1)) - 1}\s*조\s*뒤에\s*제\s*{m_new.group(1)}\s*조\s*신설\s*$", loc):
+                    # 수정 문구가 새 조 머리글("제28조 (특약) ① …")인데 위치는 "제27조 제2항 뒤에 제3항 신설" — 새 조로 넣는다
+                    # (2026-12-16 실측: 신설 조 안의 참조가 제27조의 항으로 읽혀 보류됨)
+                    n = int(m_new.group(1))
+                    loc = f"제{n - 1}조 뒤에 제{n}조 신설"
                 ri = {"edit_type": "replace" if target else "insert_after", "target_text": target,
-                      "replacement_text": repl, "edit_location": _s(rw.get("location")) or _s(it.get("clause_path")),
+                      "replacement_text": repl, "edit_location": loc,
                       "blanked_terms": n_blank}
             else:
                 dropped.append({"id": iid, "why": "수정 문구 걷어냄(원문 대상 없음 또는 우리에게 불리한 방향)", "quote": target[:80]})
@@ -647,9 +694,12 @@ def to_review(out: dict[str, Any], *, contract_text: str, allowed_text: str = ""
                          "matched_finding_ids": [i for i in a.get("issue_ids") or [] if i in kept],
                          "required_action": "; ".join(x for x in (_s(a.get("contract_actions")), _s(a.get("outside_actions"))) if x.strip()),
                          "request_status": "반영" if ans.strip() else "미반영"})
-    meta = {"party_role": {"our_label": _s((out.get("our_party") or {}).get("label")),
+    # 이후 검증(revision_set_check 등)도 계약서 정의어로 우리·상대방 문장을 가린다 — 엔진이 쓴 이름은 따로 둔다
+    meta = {"party_role": {"our_label": _o or _s((out.get("our_party") or {}).get("label")),
                            "our_role": _s((out.get("our_party") or {}).get("role")),
-                           "counterparty_label": _s(out.get("counterparty_label"))},
+                           "counterparty_label": _t or _s(out.get("counterparty_label")),
+                           "engine_our_label": _s((out.get("our_party") or {}).get("label")),
+                           "engine_counterparty_label": _s(out.get("counterparty_label"))},
             "prototype": {"deal_summary": out.get("deal_summary"), "money_flows": out.get("money_flows"),
                           "regulatory": out.get("regulatory"), "clause_sweep": out.get("clause_sweep"),
                           "confirm_questions": out.get("confirm_questions"), "dropped": dropped,

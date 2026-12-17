@@ -26,6 +26,10 @@ from typing import Any
 
 _RX_ART = re.compile(r"제\s*(\d+)\s*조(?:\s*의\s*\d+)?")
 _RX_ART_PARA = re.compile(r"제\s*(\d+)\s*조\s*제\s*(\d+)\s*항")
+_RX_STATUTE_REF = re.compile(
+    r"(「[^」]{1,40}」|[가-힣·ㆍ\s]{0,30}?(?:법률|(?<![방편불적위합입용])법|시행령|시행규칙|규칙|협약|조약|고시|지침))\s*"
+    r"제\s*\d+\s*조(?:\s*의\s*\d+)?(?:\s*제\s*\d+\s*항)?(?:\s*제\s*\d+\s*호)?"
+    r"(?:\s*(?:및|·|ㆍ|,|또는|와|과)\s*제\s*\d+\s*조(?:\s*의\s*\d+)?(?:\s*제\s*\d+\s*항)?)*")
 #: 조 없이 쓴 "제N항" — 같은 조의 항을 가리킨다.
 _RX_BARE_PARA = re.compile(r"(?<![조\d])\s*제\s*(\d+)\s*항")
 _RX_LAW_BEFORE = re.compile(r"(?:법|법률|령|규칙|시행령)\s*$")
@@ -89,7 +93,11 @@ _RX_OUR_RESTRICTION = re.compile(r"할\s*수\s*없|하지\s*(?:아니|못)|청�
 _RX_THEIR_SHIELD = re.compile(r"책임을?\s*지지\s*아니|책임지지|면책|한도로|넘지\s*않|초과하지\s*않")
 _RX_DEEMED = re.compile(r"(?:합격|승인|인수|수락)(?:한|된)\s*것으로\s*(?:본|보)")
 #: 우리 의무에 위약금·손해배상 예정이 걸린 문장 — 우리 부담 문장이므로 통째로 바꾸는 것이 맞다(2026-12-04 시뮬: 건당 위약금)
-_RX_OUR_PENALTY = re.compile(r"(?:하여야|해야)\s*(?:하며|하고|한다)[^.。]{0,80}(?:위약금|배상금|지체상금)|위반\w*\s*(?:경우|때|시)?[^.。]{0,40}(?:위약금|배상금)")
+_RX_OUR_PENALTY = re.compile(r"(?:하여야|해야)\s*(?:하며|하고|한다)[^.。]{0,80}(?:위약금|배상금|지체상금)|위반\w*\s*(?:경우|때|시)?[^.。]{0,40}(?:위약금|배상금)"
+                             # "손해배상과 별도로 20,000,000원의 위약벌을 … 지급해야 한다"(2026-12-16 실측: 위약벌 삭제가 보류됨)
+                             r"|(?:위약벌|위약금|배상금)\S*\s[^.。]{0,40}(?:지급|배상)(?:하여야|해야|한다)")
+#: 우리가 주제어인 의무 문장("용역제공자는 … 보증한다 / 부여하여야 한다") — 통째로 바꿔도 우리 보호가 줄지 않는다
+_RX_OUR_DUTY_END = re.compile(r"(?:하여야|해야)\s*(?:한다|하며)|(?:보증|배상|부담|지급|부여|제공|이행)한다|책임을\s*진다|(?:취하여야|확보하여야)")
 
 
 #: 정의어 뒤 괄호 별칭 — “가나(GN)”는 의 "(GN)". 라벨 집합은 괄호를 떼므로 본문 대조에서 다시 허용한다(2026-12-09:
@@ -134,7 +142,56 @@ def _against_us(target: str, ours: list[str] | None, theirs: list[str] | None) -
     상대방 책임을 막는("매도인의 손해배상책임은 … 한도로") 문장이면 통째로 바꾸는 것이 맞다(2026-12-04 시뮬 실측)."""
     t = str(target or "")
     return bool(_party_then(t, _label_set(ours), _RX_OUR_RESTRICTION) or _party_then(t, _label_set(theirs), _RX_THEIR_SHIELD)
-                or _RX_DEEMED.search(t) or _party_then(t, _label_set(ours), _RX_OUR_PENALTY))
+                or _RX_DEEMED.search(t) or _party_then(t, _label_set(ours), _RX_OUR_PENALTY)
+                or _our_duty_only(t, ours, theirs)
+                # "하자보증기간은 … 발견한 날부터 기산한다" — 우리 책임 기간을 끝없이 늘리는 문장(2026-12-16 실측)
+                or bool(re.search(r"(?:발견한|안)\s*(?:날|때)\s*(?:부터|로부터)\s*기산", t) and re.search(r"하자|보증", t))
+                # 우리가 '특별손해·간접손해·일체의 손해' 를 배상하는 문장
+                or bool(re.search(r"특별손해|간접손해|일체의\s*손해|모든\s*(?:직간접\s*)?손해|예측할\s*수\s*있었는지", t)
+                        and _party_then(t, _label_set(ours), re.compile(r"배상|책임"))))
+
+
+def _nothing_for_us(target: str, ours: list[str] | None, theirs: list[str] | None) -> bool:
+    """원문 문장들에 우리 권리 절(우리가 주어 + '할 수 있')도, 상대방 의무 절(상대방이 주어 + 긍정 의무)도 없는가."""
+    from runtime.review.direction_gate import RX_OBLIGED, RX_RIGHT, _actor, _subject_rx, sentences
+
+    o_labels, t_labels = sorted(_label_set(ours), key=len, reverse=True), sorted(_label_set(theirs), key=len, reverse=True)
+    o_rx, t_rx = _subject_rx([x for x in o_labels if x]), _subject_rx([x for x in t_labels if x])
+    if o_rx is None or t_rx is None or not str(target or "").strip():
+        return False
+    for sent in sentences(str(target)):
+        for c in [x for x in re.split(r"(?<=[며고])\s*,\s*|;\s*", sent) if x.strip()] or [sent]:
+            subj = _actor(c, o_labels, t_labels)
+            if subj == "ours" and RX_RIGHT.search(c):
+                return False
+            if subj == "theirs" and RX_OBLIGED.search(c) \
+                    and not re.search(r"(?:하지|아니|않)\s*(?:않|아니)?(?:으며|고|는다|한다)?[.。]?$", c.strip()):
+                return False
+            if subj == "" and re.search(r"할\s*수\s*있", c) and o_rx.search(c):
+                return False
+    return True
+
+
+def _our_duty_only(target: str, ours: list[str] | None, theirs: list[str] | None) -> bool:
+    """모든 문장의 첫 주제어가 우리이고 의무로 끝나며 우리 권리("할 수 있")가 없는가 — 우리 의무만 담은 문장을 통째로
+    다시 쓰는 것은 의무를 줄이는 방향이다(2026-12-16 실측: 컨설팅에 물품 '신품' 보증, 인격권 영구 이용 조치 의무가 보류됨)."""
+    labs = _label_set(ours)
+    if not labs:
+        return False
+    other = _label_set(theirs)
+    sents = [s for s in re.split(r"(?<=[.。])\s+", str(target or "").strip()) if s.strip()]
+    if not sents:
+        return False
+    for s in sents:
+        body = re.sub(r"^[①-⑳]\s*", "", s)
+        first = None
+        for lab, side in [(x, "o") for x in labs] + [(x, "t") for x in other]:
+            m = re.search(rf"{re.escape(lab)}{_ALIAS}[’'\"”]?\s*(?:은|는)\s", body)
+            if m and (first is None or m.start() < first[0]):
+                first = (m.start(), side)
+        if not first or first[1] != "o" or re.search(r"할\s*수\s*있", body) or not _RX_OUR_DUTY_END.search(body):
+            return False
+    return True
 
 
 def _renewal_rewrite(target: str, replacement: str) -> bool:
@@ -266,7 +323,10 @@ def _check_applied_set(edits: list[tuple[dict[str, Any], dict[str, Any]]], body:
         r = str(ri.get("replacement_text") or ri.get("final_clause_text") or "")
         st, sr = _RX_SUBJECT.findall(t), _RX_SUBJECT.findall(r)
         # 같은 문장인데 의무 주체 순서가 바뀌었다 — 책임 방향이 뒤집혔을 수 있다.
-        if st and sr and len(st) == len(sr) and st != sr and sorted(st) == sorted(sr):
+        if st and sr and len(st) == len(sr) and st != sr and sorted(st) == sorted(sr) \
+                and not _nothing_for_us(t, ours, theirs):
+            # 원문이 우리 의무·상대방 면책뿐이면 주체가 바뀌어도 우리 쪽 부담이 줄어드는 방향이다(2026-12-16 실측:
+            # "상대방 소유 장소라도 우리가 지배·관리" 를 "그 장소는 상대방이 관리" 로 바꾼 수정이 보류됨)
             _hold(cr, ri, "교체 문구에서 의무 주체가 바뀜(" + "→".join(st[:2]) + " ⇒ " + "→".join(sr[:2]) + ") — 책임 방향을 담당자가 확인해야 함", report)
             flipped.append(str(cr.get("clause_id") or ""))
     final_after = _inventory(_apply(body, edits))
@@ -363,7 +423,10 @@ def check_revision_set(
         if not _is_new(ri):
             continue
         loc = str(ri.get("edit_location") or "")
-        if _is_fallback(loc):
+        # 수정 문구가 스스로 새 조 머리글("제28조 (특약) …")이면 다른 조의 항으로 옮기지 않는다(2026-12-16 실측: 특약 조가
+        # 제24조 ⑥ 으로 옮겨져 "없는 조 참조" 로 보류됨)
+        own_head = re.match(r"\s*제\s*(\d+)\s*조\s*[(（\[]", str(ri.get("replacement_text") or ""))
+        if _is_fallback(loc) and not (own_head and _RX_NEW_ART_AFTER.match(loc)):
             fallback.append((cr, ri))
             continue
         mp = _RX_PARA_INSERT.search(loc)
@@ -452,9 +515,14 @@ def check_revision_set(
             continue
         lost = _protective_loss(target, repl, ours, theirs)
         kept_ratio = _retention(target, repl)
+        if _nothing_for_us(target, ours, theirs):
+            # 바꾸는 원문에 우리 권리도 상대방 의무도 없다(우리 의무·상대방 면책·보증보험 귀속뿐) — 통째로 바꿔도 우리 보호는
+            # 줄지 않는다(2026-12-16 실측: 문서 용역에 맞지 않는 보증보험·안전관리 조항 정리가 모두 보류됨)
+            lost = []
         if lost and kept_ratio < 0.6:
             _hold(cr, ri, "교체하면 기존 보호 문구(" + "·".join(lost[:5]) + ")가 사라짐 — 보호 축소 여부를 담당자가 확인해야 함", report)
         elif len(_norm(target)) >= 40 and kept_ratio < 0.35 and not _against_us(target, ours, theirs) \
+                and not _nothing_for_us(target, ours, theirs) \
                 and not _renewal_rewrite(target, repl):
             # 보호 낱말 목록에 없는 권리 문언(예: 마케팅 라이선스의 범위·재편집 권한)도 통째로 지워질 수 있다 —
             # 실측(2026-10-21): 이용 범위 한 줄을 보완하려던 문안이 라이선스 호 전체를 대체했다.
@@ -490,7 +558,26 @@ def check_revision_set(
                 m_home = re.search(r"제\s*(\d+)\s*조", str(ri.get("edit_location") or cr.get("display_path") or ""))
                 home = m_home.group(1) if m_home and m_home.group(1) in articles else ""
         errors: list[str] = []
-        for m in _RX_ART_PARA.finditer(repl):
+        # 같은 수정 문구가 새로 넣는 항(⑧·⑨ …)은 반영 후 실재하는 항이다(2026-12-16: "⑧ … ⑨ 제1항과 제8항에도 불구하고")
+        own_marks = {"①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳".index(x) + 1
+                     for x in re.findall(r"(?:^|[\s.])([①-⑳])\s", repl)}
+        # 다른 문서의 번호("과업지시서 제15항", "별첨 2 제3항")는 이 계약 조의 항이 아니다
+        repl_chk = re.sub(r"(과업\s*지시서|과업지시서|별첨\s*\d*|별지\s*\d*|부속서\s*\d*|견적서|일정표)\s*"
+                          r"제\s*\d+\s*(?:항|호)(?:\s*(?:내지|및|·|ㆍ|,|와|과|또는|부터|~)\s*제\s*\d+\s*(?:항|호))*",
+                          r"\1", repl)
+        # 법령 조문 인용("개인정보 보호법 제26조", "「상법」 제69조 제1항", "같은 법 제3조")은 이 계약의 조가 아니다
+        # (2026-12-17 실측: 개인정보 처리위탁 조항이 "없는 조 참조: 제26조" 로 보류됨)
+        repl_chk = _RX_STATUTE_REF.sub(r"\1", repl_chk)
+        # "제24조 제2항 내지 제5항", "제13조 제4항·제5항" — 뒤쪽 항은 앞의 조를 따른다
+        chain = re.compile(r"제\s*(\d+)\s*조\s*제\s*\d+\s*항((?:\s*(?:내지|및|·|ㆍ|,|와|과|또는|부터|~)\s*제\s*\d+\s*항)+)")
+        for m in chain.finditer(repl_chk):
+            a_ = m.group(1)
+            for p_ in re.findall(r"제\s*(\d+)\s*항", m.group(2)):
+                if a_ in articles and a_ not in created and _paragraphs_of(clause_index, a_) \
+                        and p_ not in _paragraphs_of(clause_index, a_) and not (a_ == home and int(p_) in own_marks):
+                    errors.append(f"없는 항 참조: 제{a_}조 제{p_}항")
+        repl_chk = chain.sub(lambda m: m.group(0)[:len(m.group(0)) - len(m.group(2))], repl_chk)
+        for m in _RX_ART_PARA.finditer(repl_chk):
             if _statute_ref(repl, m.start()):
                 continue
             a, p = m.group(1), m.group(2)
@@ -499,15 +586,16 @@ def check_revision_set(
             if a not in articles:
                 errors.append(f"없는 조 참조: 제{a}조")
             elif _paragraphs_of(clause_index, a) and p not in _paragraphs_of(clause_index, a) \
-                    and f"{a}-{p}" not in {str(x.get('new_paragraph')) for _, x in edits}:
+                    and f"{a}-{p}" not in {str(x.get('new_paragraph')) for _, x in edits} \
+                    and not (a == home and int(p) in own_marks):
                 errors.append(f"없는 항 참조: 제{a}조 제{p}항")
-        for m in _RX_ART.finditer(repl):
+        for m in _RX_ART.finditer(repl_chk):
             if _statute_ref(repl, m.start()):
                 continue
             a = m.group(1)
             if a not in articles and a not in created:
                 errors.append(f"없는 조 참조: 제{a}조")
-        stripped = _RX_ART_PARA.sub("", repl)
+        stripped = _RX_ART_PARA.sub("", repl_chk)
         for m in _RX_BARE_PARA.finditer(stripped):
             p = m.group(1)
             if not home:
@@ -518,7 +606,8 @@ def check_revision_set(
                 if re.match(r"\s*제\s*\d+\s*조", repl) and int(p) in _nums:
                     continue
                 errors.append(f"참조 불명확: 조 없이 '제{p}항' (신설 조 안에서 어느 조의 항인지 알 수 없음)")
-            elif _paragraphs_of(clause_index, home) and p not in _paragraphs_of(clause_index, home):
+            elif _paragraphs_of(clause_index, home) and p not in _paragraphs_of(clause_index, home) \
+                    and int(p) not in own_marks:
                 errors.append(f"없는 항 참조: 제{home}조 제{p}항")
         if errors:
             errors = list(dict.fromkeys(errors))

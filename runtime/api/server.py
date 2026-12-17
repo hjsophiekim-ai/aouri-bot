@@ -3449,23 +3449,32 @@ def create_handler(service: RuleQueryService):
                 })
                 return
             if path.endswith("/download_redline_pdf"):
-                # 원본 PDF 쪽을 그대로 두고 Word 변경추적본의 삭제·추가·메모를 위에 표시한 PDF(2026-12-09).
+                # 변경추적본 PDF — 원본이 PDF 면 원본 쪽 위에 삭제·추가·메모를 표시하고(2026-12-09), DOCX 등이면
+                # Word 변경추적본을 그대로 변경 표시 PDF 로 그린다(2026-12-17: DOCX 계약서는 PDF 를 받을 수 없었다).
+                # 원본 PDF 표시가 실패해도 변경추적본 PDF 로 내보낸다 — 어떤 계약서든 PDF 가 나온다.
                 pdf_b64 = doc.get("original_pdf_b64")
-                if not pdf_b64:
-                    _json_response(self, HTTPStatus.BAD_REQUEST, {
-                        "error": "원본이 PDF 가 아닙니다 — DOCX 로 받은 계약서는 변경추적본(.docx)이 원본 양식 그대로입니다.",
-                    })
-                    return
-                try:
-                    from runtime.review.pdf_redline import build_pdf_redline
+                pdf_out = b""
+                errors: list[str] = []
+                if pdf_b64:
+                    try:
+                        from runtime.review.pdf_redline import build_pdf_redline
 
-                    pdf_out, _rep = build_pdf_redline(base64.b64decode(pdf_b64), redline_bytes,
-                                                      author=str(body.get("author") or "법무팀"), title=filename_base)
-                except Exception as exc:
-                    from runtime.ai.safe import sanitize_error_message
-                    _json_response(self, HTTPStatus.INTERNAL_SERVER_ERROR, {
-                        "error": "PDF 변경 표시본 생성 실패", "detail": sanitize_error_message(str(exc))})
-                    return
+                        pdf_out, _rep = build_pdf_redline(base64.b64decode(pdf_b64), redline_bytes,
+                                                          author=str(body.get("author") or "법무팀"), title=filename_base)
+                    except Exception as exc:  # noqa: BLE001 - 아래 변경추적본 PDF 로 대신한다
+                        errors.append(str(exc))
+                        pdf_out = b""
+                if not pdf_out:
+                    try:
+                        from runtime.review.docx_redline_pdf import build_docx_redline_pdf
+
+                        pdf_out = build_docx_redline_pdf(redline_bytes, title=f"변경추적본 — {filename_base}")
+                    except Exception as exc:
+                        from runtime.ai.safe import sanitize_error_message
+                        _json_response(self, HTTPStatus.INTERNAL_SERVER_ERROR, {
+                            "error": "PDF 변경 표시본 생성 실패",
+                            "detail": sanitize_error_message("; ".join([*errors, str(exc)]))})
+                        return
                 base_stem = filename_base.rsplit(".", 1)[0] if "." in filename_base else filename_base
                 _binary_response(self, HTTPStatus.OK, pdf_out, filename=f"redline_{base_stem}.pdf",
                                  content_type="application/pdf")

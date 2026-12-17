@@ -71,9 +71,14 @@ def label_groups(contract_text: str) -> list[set[str]]:
     """계약 서두·당사자 표의 정의어 묶음."""
     groups: list[set[str]] = []
     for m in RX_DEFINITION.finditer(_s(contract_text)[:20000]):
+        if not re.search(r"이하|hereinafter|[\"“”'‘’]", m.group(0), re.I):
+            # "(주)퍼시스", "확보(…)" 처럼 정의가 아닌 괄호 — 묶으면 '주'·'과'·'확보' 가 상대방 호칭이 되어
+            # "지급해 주는" 같은 문장을 상대방 주어로 읽었다(2026-12-16 실측)
+            continue
         a = (m.group("a") or "").split()[-1:]   # 정의되는 낱말은 괄호 바로 앞 한 낱말("본 계약서는 구매자" → "구매자")
         names = {x.strip() for x in (*a, m.group("b"), m.group("c")) if x and x.strip()}
-        names = {n for n in names if 1 <= len(n) <= 20 and not re.fullmatch(r"이하|hereinafter", n, re.I)}
+        names = {n for n in names if 1 <= len(n) <= 20 and not re.fullmatch(r"이하|hereinafter", n, re.I)
+                 and not re.fullmatch(r"[가-힣]", n)}
         if len(names) < 2:
             continue
         for g in groups:
@@ -83,6 +88,35 @@ def label_groups(contract_text: str) -> list[set[str]]:
         else:
             groups.append(set(names))
     return groups
+
+
+def resolve_party_label(label: str, contract_text: str) -> str:
+    """엔진이 적은 당사자 이름을 계약서의 정의어로 — "(주)퍼시스" → "용역제공자", "주식회사 가나(가나)" → "가나".
+
+    엔진은 호칭을 "용역제공자(퍼시스)", "(주)퍼시스", "주식회사 X(X)" 처럼 매번 다르게 쓴다. 정의어를 못 찾으면 우리·상대방
+    문장을 가리지 못해 우리에게 유리한 수정이 걷히거나 안전망 점검이 통째로 건너뛰어졌다(2026-12-16 실측 두 번)."""
+    raw, text = _s(label), _s(contract_text)
+    cands = re.findall(r"[“\"]([^”\"]{1,20})[”\"]", raw)
+    cleaned = re.sub(r"\(\s*주\s*\)|（\s*주\s*）|㈜|주식회사|유한회사|\bInc\.?|\bCo\.,?\s*Ltd\.?|\bLtd\.?", " ", raw)
+    cands += [x.strip(" “”\"'‘’") for x in re.split(r"[()（）,/·—–]|\s-\s", cleaned)]
+    # 한 글자 호칭(갑·을)은 계약서에 그대로 있을 때만
+    cands = [c for c in dict.fromkeys(cands) if len(c) >= 2 or (c and re.search(rf"[“\"]?{re.escape(c)}[”\"]?\s*(?:은|는|이|가)\s", text))]
+    if not cands:
+        return ""
+    groups = label_groups(text)
+    best, score = "", 0
+    for c in cands:
+        pool = {c}
+        for g in groups:
+            if c in g:
+                pool |= g
+        for x in sorted(pool, key=len, reverse=True):
+            n = text.count(f"“{x}”") + text.count(f'"{x}"')
+            if n > score:
+                best, score = x, n
+    if best:
+        return best
+    return next((c for c in cands if c in text), cands[0])
 
 
 def expand_labels(labels: list[str], contract_text: str) -> list[str]:
@@ -115,6 +149,27 @@ def _first_subject(clause: str, o_rx: re.Pattern[str], t_rx: re.Pattern[str] | N
     return ""
 
 
+def _topic_rx(labels: list[str]) -> re.Pattern[str] | None:
+    labs = [re.escape(x) for x in labels if x]
+    if not labs:
+        return None
+    return re.compile(rf"(?:{_Q})?(?:{'|'.join(labs)})(?:{_Q})?\s*(?:은|는)(?![가-힣])")
+
+
+def _actor(clause: str, ours: list[str], theirs: list[str]) -> str:
+    """절의 행위자 — 주제어(…은/는)를 먼저 본다. "“을”이 위반하는 경우, “갑”은 해지할 수 있다" 의 행위자는 갑이다
+    (2026-12-16: 조건절의 '…이/가' 를 주어로 읽어 상대방 해지권을 우리 권리로 봄)."""
+    o, t = _topic_rx(ours), _topic_rx(theirs)
+    mo = o.search(clause) if o else None
+    mt = t.search(clause) if t else None
+    if mo or mt:
+        if mo and (not mt or mo.start() < mt.start()):
+            return "ours"
+        return "theirs"
+    o_rx, t_rx = _subject_rx(ours), _subject_rx(theirs)
+    return _first_subject(clause, o_rx, t_rx) if o_rx is not None else ""
+
+
 def _right_holder(family_rx: re.Pattern[str], contract_text: str, ours: re.Pattern[str] | None,
                   theirs: re.Pattern[str] | None) -> str:
     """계약 원문에서 그 권리 계열을 행사하는 쪽 — 'ours' / 'theirs' / ''(둘 다·불명)."""
@@ -138,8 +193,22 @@ def _right_holder(family_rx: re.Pattern[str], contract_text: str, ours: re.Patte
     return ""
 
 
-def check_added_text(added: str, *, contract_text: str, ours: list[str], theirs: list[str]) -> list[dict[str, str]]:
-    """추가되는 문장 중 우리 권리를 줄이거나 우리 의무를 늘리는 것."""
+def _swap_structure(text: str, o_rx: re.Pattern[str], t_rx: re.Pattern[str] | None) -> bool:
+    """한 문장 안에 '우리 의무 절' 과 '상대방 권리 절' 이 함께 있는가."""
+    for sent in sentences(text):
+        clauses = [c for c in re.split(r"(?<=[며고])\s*,\s*|;\s*|,\s+and\s+", sent) if c.strip()]
+        if any(_first_subject(c, o_rx, t_rx) == "ours" and RX_OBLIGED.search(c) for c in clauses) \
+                and any(_first_subject(c, o_rx, t_rx) == "theirs" and RX_RIGHT.search(c) for c in clauses):
+            return True
+    return False
+
+
+def check_added_text(added: str, *, contract_text: str, ours: list[str], theirs: list[str],
+                     original: str = "") -> list[dict[str, str]]:
+    """추가되는 문장 중 우리 권리를 줄이거나 우리 의무를 늘리는 것.
+
+    `original` 은 바꾸는 원문 문장 — 원문이 이미 '상대방 해제권 + 우리 반환·배상 의무' 구조면 그 구조를 좁혀 다시 쓴
+    문장은 의무 확대가 아니다(2026-12-16 실측: 무통지 해제·전액 반환을 '서면 통지·귀책 시·해제분 반환' 으로 좁힌 수정이 걷힘)."""
     o_rx, t_rx = _subject_rx(ours), _subject_rx(theirs)
     if o_rx is None:
         return []
@@ -174,7 +243,7 @@ def check_added_text(added: str, *, contract_text: str, ours: list[str], theirs:
         ours_obl = any(_first_subject(c, o_rx, t_rx) == "ours" and RX_OBLIGATION.search(c) and _ws(c) not in original
                        for c in clauses)
         theirs_right = any(_first_subject(c, o_rx, t_rx) == "theirs" and RX_RIGHT.search(c) for c in clauses)
-        if ours_obl and theirs_right:
+        if ours_obl and theirs_right and not (original and _swap_structure(original, o_rx, t_rx)):
             out.append({"kind": "우리 의무 확대", "family": "", "sentence": sent})
     return out
 
@@ -210,9 +279,13 @@ def check_weakening(target: str, replacement: str, *, ours: list[str], theirs: l
         sw = _ws(s)
         if sw in new_sents:
             continue
-        subj = _first_subject(s, o_rx, t_rx)
-        our_right = subj == "ours" and bool(RX_RIGHT.search(s))
-        their_duty = subj == "theirs" and bool(RX_OBLIGED.search(s)) and not RX_MUTUAL.search(s)
+        # 절마다 주어를 본다 — "“갑”은 … 해지할 수 있고, … 부담하지 않으며, “을”은 … 반환해야 한다" 의 '반환' 은 을의 의무다
+        #  (2026-12-16 실측: 문장 첫 주어만 보고 우리 반환 의무를 '상대방 의무' 로 읽어 축소 수정을 걷어 냄)
+        clauses = [c for c in re.split(r"(?<=[며고])\s*,\s*|;\s*", s) if c.strip()] or [s]
+        our_right = any(_actor(c, ours, theirs) == "ours" and RX_RIGHT.search(c) for c in clauses)
+        their_duty = any(_actor(c, ours, theirs) == "theirs" and RX_OBLIGED.search(c)
+                         and not re.search(r"(?:하지|아니|않)\s*(?:않|아니)?(?:으며|고|는다|한다)?$", c.strip()) for c in clauses) \
+            and not RX_MUTUAL.search(s)
         if not (our_right or their_duty):
             continue
         best = max(new_sents, key=lambda n: _overlap(sw, n), default="")
@@ -278,3 +351,24 @@ def apply_direction_gate(clause_results: list[dict[str, Any]], *, contract_text:
             cr["direction_blocked"] = blocked
             report.append({"clause_id": _s(cr.get("clause_id")), "blocked": blocked})
     return report
+
+
+_RX_NARROW = re.compile(r"통상\s*손해|직접\s*손해|간접\s*손해[^.。]{0,30}(?:배제|제외|지지\s*않|아니)|특별\s*손해[^.。]{0,30}(?:배제|제외|지지\s*않|아니)"
+                        r"|(?:책임|배상)[^.。]{0,40}(?:한도|상한)|초과하여\s*(?:배상|책임)")
+_RX_MUTUAL = re.compile(r"위반\s*당사자|위반한\s*당사자|각\s*당사자|양\s*당사자|당사자\s*일방|어느\s*당사자|상대방에게\s*발생한")
+
+
+def narrows_their_liability(target: str, replacement: str, *, ours: list[str], theirs: list[str]) -> bool:
+    """수정 문구가 상대방(또는 양쪽)의 손해배상 범위·한도를 새로 줄이는가.
+
+    서비스·물품을 받는 쪽인 우리가 상호 손해배상 조항을 '통상손해'·'한도' 로 줄이면, 실제로 손해를 입을 가능성이 큰
+    우리가 받을 배상이 줄어든다(2026-12-17 실측: 데이터 서비스 이용 계약의 비밀유지 위반 배상을 통상손해로 제한).
+    우리만 주어인 제한("고객사의 책임은 … 한도")은 해당하지 않는다."""
+    tgt = str(target or "")
+    for sent in sentences(str(replacement or "")):
+        m = _RX_NARROW.search(sent)
+        if not m or _RX_NARROW.search(tgt) and m.group(0) in tgt:
+            continue
+        if _RX_MUTUAL.search(sent) or _actor(sent, ours, theirs) == "theirs":
+            return True
+    return False

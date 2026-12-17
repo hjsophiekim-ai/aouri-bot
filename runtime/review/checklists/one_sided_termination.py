@@ -53,8 +53,10 @@ def _we_can_terminate(text: str, ours: str, theirs: str) -> bool:
 
 def termination_issue(out: dict[str, Any], contract_text: str) -> dict[str, Any] | None:
     text = contract_text or ""
-    ours = _bare((out.get("our_party") or {}).get("label"))
-    theirs = _bare(out.get("counterparty_label"))
+    from runtime.review.direction_gate import resolve_party_label
+
+    ours = resolve_party_label(_s((out.get("our_party") or {}).get("label")), text) or _bare((out.get("our_party") or {}).get("label"))
+    theirs = resolve_party_label(_s(out.get("counterparty_label")), text) or _bare(out.get("counterparty_label"))
     if not ours or not theirs or ours == theirs:
         return None
     heads = [(m, f"제{m.group(1)}조" + (f"의{m.group(2)}" if m.group(2) else ""), m.group(3)) for m in _RX_HEAD.finditer(text)]

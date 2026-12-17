@@ -168,7 +168,12 @@ def _challenge_focus(review_focus: str, out: dict[str, Any]) -> str:
         "가운데 수정 문구가 고치지 않은 문장(특히 법정 기준과 다른 숫자·요건, 같은 조의 다른 호)이 있으면 그 문장을 고치는 쟁점을 "
         "rewrite 와 함께 새로 쓴다(원칙 13) ⑦ 우리에게 불리한 해지·제재 사유 가운데 포괄 사유('의무를 위반한 경우')는 중대성·시정 기회를, "
         "상대방 판단 사유는 삭제를 요구한다(원칙 15) ⑧ 금액의 한글·숫자 표기, 합계, 연도·연차가 서로 맞는가(원칙 16) "
-        "⑨ 우리가 요구한 담보·권리가 계약의 다른 금지·해지 조항에 걸리지 않는가.\n"
+        "⑨ 우리가 요구한 담보·권리가 계약의 다른 금지·해지 조항에 걸리지 않는가 "
+        "⑩ 우리 금전 노출을 문장마다 다시 찾는다 — 위약벌(손해배상과 별도), '특별손해·간접손해·예측 여부 불문·일체의 손해', "
+        "상한 없는 책임, '발견한 날부터' 기산하는 하자기간, 보증보험·보험 가입, 지급 보류·상계. 1차 검토에 rewrite 가 없는 것은 "
+        "HIGH 쟁점으로 새로 쓴다(원칙 19) ⑪ 1차 책임 상한 문구의 예외가 우리에게 불리하지 않은가 — 우리가 제공자면 고의·중과실만 "
+        "(원칙 20) ⑫ 우리가 결과물을 넘기면 귀속 조항에 기보유 지식재산 유보가 있는가(원칙 21) ⑬ 공사·제조형 표준 조항이 실제 과업과 "
+        "맞지 않으면 특약으로 적용 제외(원칙 22) ⑭ 우리가 대금을 받는 쪽이면 중도 해지 시 수행분 정산(원칙 23).\n"
         "1차 수정 문구:\n" + ("\n".join(edits) or "- (없음)") + "\n"
         "1차 검토가 놓친 쟁점만 issues 에 새로 쓴다. 1차 검토에 이미 있는 쟁점은 다시 쓰지 않는다. 문제가 없으면 issues 를 빈 배열로 둔다. "
         "통상적이고 우리에게 해가 없는 조항은 쟁점으로 만들지 않는다. answers 는 빈 배열로 둔다. "
@@ -268,6 +273,11 @@ def review(*, contract_text: str, entity: str, review_focus: str, answers: dict[
     from runtime.review.checklists.attachments import ensure_attachments
 
     out = ensure_attachments(out, contract_text)
+    # 우리 금전 노출(위약벌·무제한 손해·상한 예외·기보유 지식재산·열린 하자기간·과업과 맞지 않는 보증보험) — 엔진 수정 문구가
+    # 다루지 않은 문장에만 쟁점을 더한다(2026-12-16 실측: 상대방 표준 양식의 컨설팅 용역계약)
+    from runtime.review.checklists.provider_exposure import ensure_exposure
+
+    out = ensure_exposure(out, contract_text)
     # 사용자 답변·요청·계약서 메모에 나온 값은 지어낸 숫자가 아니다 — 빈칸으로 바꾸지 않는다
     allowed = "\n".join([review_focus or "", *[str(v) for v in (answers or {}).values()], *notes])
     pr = P.to_review(out, contract_text=contract_text, allowed_text=allowed)
@@ -290,7 +300,11 @@ def _use_counsel_parties(meta: dict[str, Any], role: dict[str, Any], contract_te
     검증 입력은 기존 엔진의 당사자 추정에서 왔는데, 그 추정이 틀리면(2026-12-04 시뮬: 임차인 계약에서 우리=임대인,
     해외 딜러 계약에서 우리=Dealer) 우리에게 유리한 수정이 '우리 보호 축소'·'책임 방향 역전' 으로 막혔다.
     엔진의 호칭이 계약서에 실제로 쓰였을 때만 바꾼다."""
-    ours, theirs = _bare_label(role.get("our_label")), _bare_label(role.get("counterparty_label"))
+    from runtime.review.direction_gate import resolve_party_label
+
+    ours = resolve_party_label(str(role.get("our_label") or ""), contract_text) or _bare_label(role.get("our_label"))
+    theirs = resolve_party_label(str(role.get("counterparty_label") or ""), contract_text) \
+        or _bare_label(role.get("counterparty_label"))
     if not ours or not theirs or ours == theirs or ours not in contract_text or theirs not in contract_text:
         return
     vg = meta.get("verification_gate") if isinstance(meta.get("verification_gate"), dict) else None
