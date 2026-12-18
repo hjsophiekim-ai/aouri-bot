@@ -35,7 +35,8 @@ def usd_of(model: str, usage: dict[str, Any]) -> float | None:
     out = int(usage.get("output_tokens") or 0)
     cr = int(usage.get("cache_read_input_tokens") or 0)
     cw = int(usage.get("cache_creation_input_tokens") or 0)
-    return round((inp * p["input"] + cw * p["input"] * 1.25 + cr * p.get("cache_read", p["input"] * 0.1)
+    w1h = min(cw, int(usage.get("cache_creation_1h_input_tokens") or 0))   # 1시간 캐시 쓰기는 2배
+    return round((inp * p["input"] + (cw - w1h) * p["input"] * 1.25 + w1h * p["input"] * 2.0 + cr * p.get("cache_read", p["input"] * 0.1)
                   + out * p["output"]) / 1e6, 5)
 
 

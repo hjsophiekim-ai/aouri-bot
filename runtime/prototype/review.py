@@ -271,6 +271,14 @@ def _bare_party(label: str) -> str:
 
 def user_text(*, contract_text: str, entity: str, review_focus: str, answers: dict[str, Any], filename: str = "",
               notes: list[str] | None = None) -> str:
+    return "\n\n".join(user_text_parts(contract_text=contract_text, entity=entity, review_focus=review_focus,
+                                        answers=answers, filename=filename, notes=notes))
+
+
+def user_text_parts(*, contract_text: str, entity: str, review_focus: str, answers: dict[str, Any],
+                    filename: str = "", notes: list[str] | None = None) -> tuple[str, str]:
+    """(한 검토의 모든 호출에서 같은 앞부분, 호출마다 다른 뒷부분). 계약서 원문을 앞에 두어 캐시로 다시 읽게 하고,
+    검토 지시(1차·재검토·보완)는 뒤에 둔다(2026-12-17: 원문이 지시 뒤에 있어 재검토·보완 때마다 원문 값을 다시 냈다)."""
     parts = [f"[의뢰 회사(우리)] {entity or '(미지정 — 계약서에서 우리 쪽을 판단하고 근거를 our_party 에 적을 것)'}"]
     if filename:
         parts.append(f"[계약서 파일명] {filename}")
@@ -280,16 +288,17 @@ def user_text(*, contract_text: str, entity: str, review_focus: str, answers: di
     chk = _checklist_block()
     if chk:
         parts.append(chk)
-    parts.append(f"[사용자 검토 요청]\n{review_focus or '(별도 요청 없음 — 계약 전반 검토)'}")
+    parts.append("[계약서 원문]\n" + contract_text)
+    tail = [f"[사용자 검토 요청]\n{review_focus or '(별도 요청 없음 — 계약 전반 검토)'}"]
     if answers:
-        parts.append("[사용자 답변(사용자 진술 — 계약서와 다르면 사실로 쓰지 말 것)]\n"
+        tail.append("[사용자 답변(사용자 진술 — 계약서와 다르면 사실로 쓰지 말 것)]\n"
                      + "\n".join(f"- {k}: {v}" for k, v in sorted(answers.items())))
     if notes:
         # 계약서 여백 메모(워드 주석이 PDF 에 찍힌 것) — 본문에서 떼어 냈으므로 따로 알린다(절차 지침 원칙 11, 2026-12-09)
-        parts.append("[계약서에 달린 메모 — 본문이 아님. 누가 썼는지 내용으로 판단하고 모두 처리할 것]\n"
+        tail.append("[계약서에 달린 메모 — 본문이 아님. 누가 썼는지 내용으로 판단하고 모두 처리할 것]\n"
                      + "\n".join(f"- {str(n).strip()}" for n in notes if str(n).strip()))
-    parts.append("[계약서 원문]\n" + contract_text)
-    return "\n\n".join(parts)
+    tail.append("[검토 지시는 위 [사용자 검토 요청]을 따른다. 계약서 원문은 앞에 있다.]")
+    return "\n\n".join(parts), "\n\n".join(tail)
 
 
 def cache_key(cfg: dict[str, Any], *, contract_text: str, images: list[tuple[str, bytes]], entity: str,
@@ -364,11 +373,12 @@ def call_claude(*, contract_text: str, entity: str, review_focus: str, answers: 
     if images:
         content.append({"type": "text", "text": f"위 이미지 {len(images)}개는 계약서 본문·별첨에 들어 있는 표·글자 이미지다. "
                                                 "판독한 내용은 계약 내용으로 다루고, 인용할 때는 '[이미지 판독]'이라고 밝힌다(quote 에는 넣지 않는다)."})
-    # 계약서 원문을 캐시해 재검토 호출 비용을 줄이는 안은 실측으로 뺐다(2026-12-11): 1차 검토가 캐시 유지 시간(5분)보다
-    # 오래 걸리는 일이 잦아 재검토 때 캐시가 이미 사라지고, 캐시 쓰기 할증(1.25배)만 두 번 붙어 오히려 비쌌다.
-    content.append({"type": "text", "text": user_text(contract_text=contract_text, entity=entity,
-                                                      review_focus=review_focus, answers=answers, filename=filename,
-                                                      notes=notes)})
+    # 계약서 원문은 1시간 캐시로 둔다(2026-12-17). 5분 캐시는 1차 검토(최대 7분)가 끝나기 전에 사라져 쓰기 할증만 붙었다
+    # (2026-12-11 실측) — 1시간이면 재검토·보완 호출이 원문을 10% 값에 다시 읽는다.
+    head, tail = user_text_parts(contract_text=contract_text, entity=entity, review_focus=review_focus,
+                                 answers=answers, filename=filename, notes=notes)
+    content.append({"type": "text", "text": head, "cache_control": {"type": "ephemeral", "ttl": "1h"}})
+    content.append({"type": "text", "text": tail})
     t0 = time.perf_counter()
     # 긴 응답을 받는 도중 사내망·프록시가 연결을 끊는 일이 있다(2026-12-03 실측: WinError 10054).
     # 스트림 중간 끊김은 SDK 가 재시도하지 않으므로 여기서 다시 요청한다(최대 3회, 간격을 늘려 가며).
@@ -380,7 +390,7 @@ def call_claude(*, contract_text: str, entity: str, review_focus: str, answers: 
                 max_tokens=cfg["max_tokens"],
                 betas=["server-side-fallback-2026-07-01"],
                 fallbacks="default",
-                system=[{"type": "text", "text": procedure_text(), "cache_control": {"type": "ephemeral"}}],
+                system=[{"type": "text", "text": procedure_text(), "cache_control": {"type": "ephemeral", "ttl": "1h"}}],
                 thinking={"type": "adaptive"},
                 output_config={"effort": cfg.get("effort", "high"), "format": {"type": "json_schema", "schema": SCHEMA}},
                 messages=[{"role": "user", "content": content}],
@@ -403,7 +413,12 @@ def call_claude(*, contract_text: str, entity: str, review_focus: str, answers: 
     usage = {"input_tokens": u.input_tokens, "output_tokens": u.output_tokens,
              "cache_read_input_tokens": getattr(u, "cache_read_input_tokens", 0) or 0,
              "cache_creation_input_tokens": getattr(u, "cache_creation_input_tokens", 0) or 0}
-    usd = (usage["input_tokens"] * price["input"] + usage["cache_creation_input_tokens"] * price["input"] * 1.25
+    cc = getattr(u, "cache_creation", None)
+    usage["cache_creation_1h_input_tokens"] = int(getattr(cc, "ephemeral_1h_input_tokens", 0) or 0) if cc else 0
+    w1h = min(usage["cache_creation_1h_input_tokens"], usage["cache_creation_input_tokens"])
+    # 캐시 쓰기 할증: 5분 1.25배, 1시간 2배
+    usd = (usage["input_tokens"] * price["input"] + (usage["cache_creation_input_tokens"] - w1h) * price["input"] * 1.25
+           + w1h * price["input"] * 2.0
            + usage["cache_read_input_tokens"] * price["cache_read"] + usage["output_tokens"] * price["output"]) / 1e6
     from runtime.ai.usage_log import record as _record_usage
     _record_usage(provider="anthropic", model=str(getattr(msg, "model", cfg["model"])), usage=usage, seconds=secs)

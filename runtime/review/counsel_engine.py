@@ -210,6 +210,13 @@ def _merge(first: dict[str, Any], extra: dict[str, Any], prefix: str = "S") -> d
     return out
 
 
+def _safe_secs(fut: Any) -> float:
+    try:
+        return float(fut.result().get("seconds") or 0.0)
+    except Exception:  # noqa: BLE001
+        return 0.0
+
+
 def review(*, contract_text: str, entity: str, review_focus: str, answers: dict[str, Any] | None,
            source_docx: bytes | None = None, call: Any = None, filename: str = "",
            notes: list[str] | None = None) -> dict[str, Any]:
@@ -245,38 +252,48 @@ def review(*, contract_text: str, entity: str, review_focus: str, answers: dict[
             followup = {"asked": [_label(k) for k in missing]}
         except Exception as exc:  # noqa: BLE001 - 보완 판정 실패는 첫 결과를 버리지 않는다
             followup = {"asked": [_label(k) for k in missing], "error": str(exc)[:300]}
+    # 시니어 재검토와 거래 운영 장치 보완은 서로의 결과가 필요 없다 — 동시에 돌려 기다리는 시간을 줄인다(2026-12-17 실측: 순차로
+    # 23~28초 + 82~171초). 운영 장치 빈틈은 1차(+조항 보완) 결과로 판단한다.
+    from concurrent.futures import ThreadPoolExecutor
+
+    from runtime.review.checklists.deal_operations import operations_gaps, ops_followup_focus, ops_issue_ids, prioritize
+
+    gaps = operations_gaps(out, contract_text) if not first_only else []
+    jobs: dict[str, Any] = {}
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        if second_pass_enabled() and not first_only:
+            jobs["challenge"] = pool.submit(call, review_focus=_challenge_focus(review_focus, out), **kw)
+        if gaps:
+            # 거래 운영 장치(검수 연동 대금·확정 납기·지체상금·하자 보완·비용 한도·지급기한·종료 정산·중립 분쟁 해결) — 우리가 대금을
+            # 내는 계약에서 계약서에 없고 엔진도 다루지 않았으면 그 항목만 다시 맡겨 문구까지 받는다(절차 지침 원칙 26, 2026-12-17)
+            jobs["ops"] = pool.submit(call, review_focus=ops_followup_focus(review_focus, gaps), **kw)
     challenge = None
-    if second_pass_enabled() and not first_only:
+    if "challenge" in jobs:
         try:
+            rec3 = jobs["challenge"].result()
             n0 = len(out.get("issues") or [])
-            rec3 = call(review_focus=_challenge_focus(review_focus, out), **kw)
             out = _merge(out, rec3["output"], prefix="R")
             usd += float(rec3.get("usd") or 0.0)
             secs += float(rec3.get("seconds") or 0.0)
             challenge = {"added": len(out.get("issues") or []) - n0}
         except Exception as exc:  # noqa: BLE001 - 재검토 실패는 1차 결과를 버리지 않는다
             challenge = {"error": str(exc)[:300]}
-    # 거래 운영 장치(검수 연동 대금·확정 납기·지체상금·하자 보완·비용 한도·지급기한·종료 정산·중립 분쟁 해결) — 우리가 대금을 내는
-    # 계약에서 계약서에 없고 엔진도 다루지 않았으면 그 항목만 다시 맡겨 문구까지 받는다(절차 지침 원칙 26, 2026-12-17)
-    from runtime.review.checklists.deal_operations import operations_gaps, ops_followup_focus, prioritize
-
     operations = None
-    if not first_only:
-        gaps = operations_gaps(out, contract_text)
-        if gaps:
-            try:
-                n0 = len(out.get("issues") or [])
-                rec4 = call(review_focus=ops_followup_focus(review_focus, gaps), **kw)
-                # 보완 쟁점은 OP 번호로 — 엔진이 앞선 쟁점과 겹치는 번호("I-03a")를 쓰면 다른 쟁점의 나뉜 수정으로 읽혔다
-                from runtime.review.checklists.deal_operations import ops_issue_ids
-
-                ops_out = {**rec4["output"], "issues": ops_issue_ids(rec4["output"].get("issues") or [], gaps)}
-                out = _merge(out, ops_out, prefix="OP")
-                usd += float(rec4.get("usd") or 0.0)
-                secs += float(rec4.get("seconds") or 0.0)
-                operations = {"asked": [g["key"] for g in gaps], "added": len(out.get("issues") or []) - n0}
-            except Exception as exc:  # noqa: BLE001 - 보완 실패는 앞선 결과를 버리지 않는다
-                operations = {"asked": [g["key"] for g in gaps], "error": str(exc)[:300]}
+    if "ops" in jobs:
+        try:
+            rec4 = jobs["ops"].result()
+            n0 = len(out.get("issues") or [])
+            # 보완 쟁점은 OP 번호로 — 엔진이 앞선 쟁점과 겹치는 번호("I-03a")를 쓰면 다른 쟁점의 나뉜 수정으로 읽혔다
+            ops_out = {**rec4["output"], "issues": ops_issue_ids(rec4["output"].get("issues") or [], gaps)}
+            out = _merge(out, ops_out, prefix="OP")
+            usd += float(rec4.get("usd") or 0.0)
+            # 동시에 돌렸으므로 걸린 시간은 둘 중 긴 쪽만 더한다
+            secs += max(0.0, float(rec4.get("seconds") or 0.0) - float((jobs.get("challenge") and _safe_secs(jobs["challenge"])) or 0.0))
+            operations = {"asked": [g["key"] for g in gaps], "added": len(out.get("issues") or []) - n0}
+        except Exception as exc:  # noqa: BLE001 - 보완 실패는 앞선 결과를 버리지 않는다
+            operations = {"asked": [g["key"] for g in gaps], "error": str(exc)[:300]}
+    if out.get("ops_handled"):
+        operations = {**(operations or {}), "already_handled": list(out["ops_handled"])}
     still = [k for k in arts if k not in swept_keys(out.get("clause_sweep"))]
     # 우리가 임차인인 임대차: 보증금 담보권(전세권·근저당권) 설정 조항이 없으면 엔진이 빠뜨려도 신설 쟁점을 낸다(2026-12-08)
     from runtime.review.checklists.lease_deposit_security import ensure_deposit_security

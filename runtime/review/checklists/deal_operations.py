@@ -93,7 +93,7 @@ def _sentences_with(rx: re.Pattern[str], text: str) -> list[str]:
     return out
 
 
-def _handled(out: dict[str, Any], repl_rx: str, anchors: list[str] | None = None) -> bool:
+def _handled(out: dict[str, Any], repl_rx: str, anchors: list[str] | None = None) -> str:
     """엔진 수정 문구가 그 장치를 넣었는가 — 수정 문구(replacement)에 장치가 있고, 고칠 문장이 정해진 장치면 그 문장을 고칠 때만.
     제목·설명에 낱말이 있다는 것만으로는 다룬 것으로 보지 않는다(2026-12-17: '30일'·'Korea' 가 다른 쟁점에 있어 놓쳤다)."""
     # 짧은 기준 문장(청구 일정표의 "January 8, 2027: 50%")도 그 줄을 고쳐야 다룬 것이다
@@ -104,11 +104,11 @@ def _handled(out: dict[str, Any], repl_rx: str, anchors: list[str] | None = None
         if not repl.strip() or not re.search(repl_rx, repl, _I):
             continue
         if anchors is None:
-            return True
+            return _s(it.get("id")) or "?"
         tk = re.sub(r"^\d+", "", _key(rw.get("target_text")))
         if tk and any(a[:30] in tk or tk[:30] in a for a in (re.sub(r"^\d+", "", k) for k in akeys)):
-            return True
-    return False
+            return _s(it.get("id")) or "?"
+    return ""
 
 
 def operations_gaps(out: dict[str, Any], contract_text: str) -> list[dict[str, str]]:
@@ -118,8 +118,13 @@ def operations_gaps(out: dict[str, Any], contract_text: str) -> list[dict[str, s
         return []
     gaps: list[dict[str, str]] = []
 
+    handled: list[str] = []
+
     def add(key: str, label: str, ask: str, repl_rx: str, anchors: list[str] | None = None) -> None:
-        if not _handled(out, repl_rx, anchors):
+        hid = _handled(out, repl_rx, anchors)
+        if hid:
+            handled.append(hid)   # 엔진이 이미 넣은 운영 장치 — 우선순위 정리에서 보완 쟁점(OP)처럼 남긴다
+        else:
             gaps.append({"key": key, "label": label, "ask": ask})
 
     pay = [m.group(0) for m in _PAY_SENT.finditer(text)]
@@ -138,12 +143,14 @@ def operations_gaps(out: dict[str, Any], contract_text: str) -> list[dict[str, s
     if soft:
         add("FIRM-DUE", "납기가 '예정·indicatively' 로만 적혀 지연 여부를 판단할 수 없음",
             "예정 납기를 확정일로 바꾸고, 변경은 양측 사전 서면 합의로만 하게 하라(날짜가 계약서·일정표에 있으면 그 날짜를 쓴다).",
-            r"shall (?:deliver|complete)|no later than|deadline|확정|까지\s*(?:납품|완료|인도)", soft)
+            r"shall (?:deliver|complete)|no later than|deadline|by \d{1,2} [A-Z][a-z]+ \d{4}|by [A-Z][a-z]+ \d{1,2},? \d{4}|"
+            r"written agreement|확정|서면\s*합의|까지\s*(?:납품|완료|인도)", soft)
     if _DELIVERY.search(text) and not _LD.search(text):
         add("DELAY-LD", "상대방 귀책 지연에 대한 배상(지체상금) 장치가 없음",
             "상대방 귀책으로 최종 납품이 늦어지면 지체상금(일 비율·상한은 정해지지 않았으면 [ ])을 내고, 미지급 대금에서 공제할 수 있게 "
             "하는 조항을 넣어라. 우리 귀책·불가항력 기간은 뺀다.",
-            r"liquidated|지체\s*상금|delay[^.]{0,30}damages|per (?:calendar )?day of delay")
+            r"liquidated|지체\s*상금|delay[^.]{0,30}damages|per (?:calendar |business )?(?:day|week) of delay|"
+            r"reduc\w*[^.]{0,80}\bdelay|delay[^.]{0,80}\breduc|지연[^.]{0,40}감액")
     bars = _sentences_with(_DEFECT_BAR, text) + _sentences_with(_NOTICE_SHORT, text)
     if bars:
         add("DEFECT-REMEDY", "하자 청구 배제·짧은 통지 실권으로 결과물 품질을 다툴 수 없음",
@@ -179,6 +186,8 @@ def operations_gaps(out: dict[str, Any], contract_text: str) -> list[dict[str, s
             r"arbitrat|중재|Singapore|싱가포르|laws? of (?:the )?(?:Republic of )?Korea|대한민국\s*법",
             _sentences_with(re.compile(re.escape(law.group(0))), text)
             + _sentences_with(re.compile(r"\bcourts?\b|venue|jurisdiction|법원|관할", _I), text))
+    if handled:
+        out["ops_handled"] = sorted(set(handled))
     return gaps
 
 
@@ -267,6 +276,8 @@ def prioritize(out: dict[str, Any]) -> dict[str, Any]:
     issues = [dict(it) for it in out.get("issues") or []]
     requested = {_s(i) for a in out.get("answers") or [] if isinstance(a, dict) for i in a.get("issue_ids") or []}
     requested |= {_base(i) for i in requested}
+    # 엔진이 스스로 넣은 운영 장치(납기 확정·지체상금 등) — 보완 호출 대신 이것으로 다뤘으니 같은 대접으로 남긴다
+    requested |= {_s(i) for i in out.get("ops_handled") or []}
     orig_low = {id(it) for it in issues if _s(it.get("risk")) == "LOW"}
 
     def negotiable(it: dict[str, Any]) -> bool:
@@ -309,8 +320,7 @@ def group_for_brief(clause_results: list[dict[str, Any]]) -> list[str]:
         if not isinstance(cr, dict) or _s(cr.get("risk_tier")) not in rank or cr.get("brief_merge_into"):
             continue
         cid = _s(cr.get("clause_id"))
-        if not re.search(r"\d[a-z]$", cid):
-            continue
+        # "I-01"·"I-01b" 처럼 첫 항목에 글자가 없는 나뉜 수정도 같은 쟁점이다(2026-12-18 실측)
         groups.setdefault(_base(cid), []).append(cr)
     merged: list[str] = []
     for base, crs in groups.items():
@@ -326,4 +336,61 @@ def group_for_brief(clause_results: list[dict[str, Any]]) -> list[str]:
         for c in subs:
             c["brief_merge_into"] = _s(main.get("clause_id"))
         merged.append(f"{base}: {_s(main.get('clause_id'))} ← {', '.join(_s(c.get('clause_id')) for c in subs)}")
+    merged += _merge_ops_into_engine(clause_results)
     return merged
+
+
+#: 운영 장치 보완(OP)과 엔진 쟁점이 같은 주제인지 — 대금 청구·납기·지체·비용·분쟁 해결
+_TOPICS = [r"대금|invoice|청구서|청구\s*일정|착수금|중도금|잔금|지급\s*기한",
+           r"납기|납품일|delivery date|착수일",
+           r"지체\s*상금|지연\s*배상|liquidated",
+           r"실비|expense|예비비|buffer|비용\s*한도",
+           r"준거법|관할|중재|법원|분쟁|governing law|jurisdiction|arbitration"]
+
+
+def _topics(text: str) -> set[int]:
+    return {n for n, rx in enumerate(_TOPICS) if re.search(rx, text, _I)}
+
+
+def _articles(path: str) -> set[str]:
+    """'제8조 8.1'·'제12.1항, 제12.2항' → {'8'}·{'12'} — 표지·일정표('1페이지'·'1회차')는 조로 보지 않는다."""
+    return {m.group(1) or m.group(2) for m in re.finditer(r"제\s*(\d{1,2})\s*(?:조|\.\d)|(?<![\d.])(\d{1,2})\.\d", _s(path))}
+
+
+def _merge_ops_into_engine(clause_results: list[dict[str, Any]]) -> list[str]:
+    """보완 호출(OP)이 엔진이 이미 짚은 쟁점과 같은 조·같은 주제를 다시 다루면 전달본에서 한 쟁점으로 묶는다(2026-12-18 실측:
+    대금 청구 I-09 ↔ OP1, 관할 I-10 ↔ OP5 가 두 번씩 실렸다). 수정 문구는 모두 대표 항목 아래 그대로 싣고 변경추적본도 그대로다 —
+    내용은 지우지 않는다. 대표는 위험도가 높은 쪽(같으면 엔진 쟁점)."""
+    rank = {"HIGH": 0, "MEDIUM": 1, "LOW": 2}
+    by_id = {_s(c.get("clause_id")): c for c in clause_results if isinstance(c, dict)}
+    live = [c for c in by_id.values() if _s(c.get("risk_tier")) in rank and not c.get("brief_merge_into")]
+    ops = [c for c in live if _s(c.get("clause_id")).startswith("OP")]
+    engine = [c for c in live if re.match(r"(?:I|R|S)-?\d", _s(c.get("clause_id")))]
+    done: list[str] = []
+    for om in ops:
+        members = [om] + [by_id[i] for i in om.get("translation_ids") or [] if i in by_id]
+        text = " ".join(_s(m.get(k)) for m in members for k in ("issue_title", "clause_title", "display_path"))
+        arts = set().union(*(_articles(_s(m.get("display_path"))) for m in members))
+        tops = _topics(text)
+        cands = [e for e in engine if not e.get("brief_merge_into")
+                 and tops & _topics(_s(e.get("issue_title")) + " " + _s(e.get("clause_title")))
+                 and arts & _articles(_s(e.get("display_path")))]
+        if not cands:
+            continue
+        eng = min(cands, key=lambda e: rank[_s(e.get("risk_tier"))])
+        main, sub_members = ((eng, members) if rank[_s(eng.get("risk_tier"))] <= rank[_s(om.get("risk_tier"))]
+                             else (om, [eng]))
+        mid = _s(main.get("clause_id"))
+        for m in sub_members:
+            m["brief_merge_into"] = mid
+            m.pop("translation_ids", None) if m is not main else None
+        if main is om:
+            for m in members[1:]:
+                m["brief_merge_into"] = mid
+        main["translation_ids"] = list(dict.fromkeys([*(main.get("translation_ids") or []),
+                                                      *(_s(m.get("clause_id")) for m in sub_members if m is not main)]))
+        sub_title = _s((om if main is eng else eng).get("issue_title")).split(" · ")[0].strip()
+        if sub_title and sub_title not in _s(main.get("issue_title")):
+            main["issue_title"] = f"{_s(main.get('issue_title'))} · {sub_title}"
+        done.append(f"{mid} ← {', '.join(_s(m.get('clause_id')) for m in sub_members if m is not main)}")
+    return done

@@ -167,5 +167,52 @@ class OpsIdsTest(unittest.TestCase):
         self.assertEqual([i["id"] for i in got], ["OP1", "OP3a", "OP3b", "OP4"])
 
 
+class SavingsTest(unittest.TestCase):
+    CONTRACT = ("PROJECT DELIVERY\nIndicatively by the end of April 2027. The final delivery date depends on research.\n"
+                "8.1 The Client shall pay the Agency the fees within 30 days of invoice.\n")
+
+    def test_engine_delivery_fix_counts_and_is_kept(self):
+        # 엔진이 이미 확정 납기·지체 감액을 넣었으면 보완 호출을 하지 않고, 그 쟁점은 우선순위 정리에서 남긴다
+        out = {"our_party": {"role": "client"}, "money_flows": [{"payer": "우리", "payee": "상대방"}],
+               "issues": [{"id": "I-11", "risk": "MEDIUM", "title": "납기",
+                           "rewrite": {"target_text": "Indicatively by the end of April 2027. The final delivery date depends on research.",
+                                       "replacement_text": "Delivery by 30 April 2027; any change requires the Parties' written "
+                                                           "agreement. If delayed, Invoice 3 is reduced by [ ]% per week of delay."}}]}
+        keys = [g["key"] for g in operations_gaps(out, self.CONTRACT)]
+        self.assertNotIn("FIRM-DUE", keys)
+        self.assertNotIn("DELAY-LD", keys)
+        self.assertIn("I-11", out["ops_handled"])
+
+    def test_contract_text_is_cacheable_prefix(self):
+        from runtime.prototype import review as P
+        a = P.user_text_parts(contract_text="본문", entity="가나", review_focus="1차", answers={"q": "a"})
+        b = P.user_text_parts(contract_text="본문", entity="가나", review_focus="[시니어 재검토] …", answers={"q": "a"})
+        self.assertEqual(a[0], b[0])
+        self.assertIn("본문", a[0])
+        self.assertNotIn("1차", a[0])
+
+
+class MergeOpsIntoEngineTest(unittest.TestCase):
+    def test_ops_duplicates_fold_under_engine_issue_without_losing_edits(self):
+        crs = [{"clause_id": "I-09", "risk_tier": "HIGH", "display_path": "제1페이지 Invoicing Schedule, 제8조",
+                "issue_title": "검수 연동 없는 대금 청구, 10일 지급기한"},
+               {"clause_id": "I-10", "risk_tier": "LOW", "display_path": "제12.1항, 제12.2항", "issue_title": "코펜하겐 법원 관할"},
+               {"clause_id": "I-01", "risk_tier": "HIGH", "display_path": "제5.3항", "issue_title": "하자 청구 배제"},
+               {"clause_id": "I-01b", "risk_tier": "MEDIUM", "display_path": "제5.4항", "issue_title": "5일 통지 실권"},
+               {"clause_id": "OP1a", "risk_tier": "HIGH", "display_path": "INVOICING SCHEDULE 1회차", "issue_title": "착수금 청구를 착수 후로"},
+               {"clause_id": "OP1b", "risk_tier": "MEDIUM", "display_path": "제8조 8.1", "issue_title": "청구서에 승인 증빙"},
+               {"clause_id": "OP2", "risk_tier": "HIGH", "display_path": "제5조 5.2", "issue_title": "최종 납품일 확정"},
+               {"clause_id": "OP5a", "risk_tier": "MEDIUM", "display_path": "제12조 12.1", "issue_title": "준거법 변경"},
+               {"clause_id": "OP5b", "risk_tier": "MEDIUM", "display_path": "제12조 12.2", "issue_title": "관할을 중재로"}]
+        group_for_brief(crs)
+        by = {c["clause_id"]: c for c in crs}
+        self.assertEqual(by["OP1a"]["brief_merge_into"], "I-09")
+        self.assertEqual(by["OP1b"]["brief_merge_into"], "I-09")
+        self.assertEqual(set(by["I-09"]["translation_ids"]), {"OP1a", "OP1b"})   # 수정 문구는 모두 대표 아래 실린다
+        self.assertEqual(by["I-10"]["brief_merge_into"], "OP5a")                 # 낮은 위험의 엔진 항목은 보완 항목 아래로
+        self.assertEqual(by["I-01b"]["brief_merge_into"], "I-01")
+        self.assertNotIn("brief_merge_into", by["OP2"])                          # 하자(제5조)와 납기는 다른 주제
+
+
 if __name__ == "__main__":
     unittest.main()
