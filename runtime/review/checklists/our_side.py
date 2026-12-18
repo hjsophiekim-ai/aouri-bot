@@ -28,13 +28,19 @@ def _k(s: str) -> str:
 def _our_names(out: dict[str, Any], text: str) -> list[str]:
     from runtime.review.checklists.deal_operations import _our_names as names
 
-    return names(out, text)
+    return names(out, text, short=True)
+
+
+def _name_rx(n: str) -> str:
+    """호칭 정규식 — 한 글자 호칭("을")은 따옴표로 감싸였거나 앞이 한글이 아닐 때만(조사 '을' 과 구분)."""
+    return rf"(?<![가-힣])[“\"'‘]?{re.escape(n)}[”\"'’]?" if len(n) == 1 else re.escape(n)
 
 
 _CONSENT = r"(?:의|측의)?\s*(?:사전\s*)?(?:서면\s*)?(?:동의|승인|승낙|허락|지정|결정)"
 _MUTUAL = re.compile(r"합의|협의|상호|쌍방|양\s*당사자")
 #: 우리 몫(금액·비율)에 상한을 새로 씌우는 표현
 _CAP = re.compile(r"중\s*(?:낮은|적은|작은)|(?:을|를)\s*초과(?:하지|할\s*수)|범위\s*(?:내|안)에서|한도로|이내로\s*(?:한다|제한)")
+_INCOME = re.compile(r"인상|증액|전대료|차임|임대료|사용료|이용료|수수료")
 _MONEY_UP = re.compile(r"인상|증액|가산|배액|위약|지연\s*(?:손해|이자)|연체\s*이자|손해\s*배상|전대료|차임|임대료|대금|수수료")
 #: 상대방 책임에 귀책 요건을 새로 붙이는 표현
 _FAULT = re.compile(r"귀책\s*사유로|고의\s*(?:또는|나|·)\s*(?:중\s*)?과실로|책임\s*있는\s*사유로")
@@ -46,6 +52,9 @@ def weakening(out: dict[str, Any], contract_text: str) -> list[dict[str, str]]:
     from runtime.review.checklists.deal_operations import we_pay
 
     receiving = not we_pay(out, contract_text)
+    from runtime.review.checklists.deal_operations import subject_rx
+
+    o_rx = subject_rx(ours)
     res: list[dict[str, str]] = []
     for it in out.get("issues") or []:
         rw = it.get("rewrite") or {}
@@ -54,19 +63,23 @@ def weakening(out: dict[str, Any], contract_text: str) -> list[dict[str, str]]:
             continue
         kind = ""
         for n in ours:
-            rx = re.compile(re.escape(n) + _CONSENT)
+            rx = re.compile(_name_rx(n) + _CONSENT)
             # "전대인의 승낙 유무와 무관하게" 처럼 우리 동의가 필요 없다는 문장은 동의권이 아니다
             m = rx.search(t)
             if m and re.match(r"\s*(?:유무|여부|와|과)?\s*(?:와|과)?\s*(?:무관|관계\s*없|상관\s*없|불구)", t[m.end():]):
                 continue
-            kept = re.search(re.escape(n) + r"[^.\n]{0,25}?(?:동의|승인|승낙|허락|지정|결정)", r)
+            kept = re.search(_name_rx(n) + r"[^.\n]{0,25}?(?:동의|승인|승낙|허락|지정|결정)", r)
             if m and not kept:
                 kind = "우리 단독 동의·승인권을 없애거나 상호 합의로 바꿈"
                 break
-        if not kind and receiving and _MONEY_UP.search(t) and _CAP.search(r) and not _CAP.search(t):
+        # 우리가 받을 돈(전대료·대금 인상 등)에 씌운 상한만 — 손해배상·지체상금 상한은 우리 책임을 줄이는 쪽일 수 있다
+        # (2026-12-18 실측: 수급인인 우리의 지체상금 상한을 '우리 몫 축소' 로 읽어 걷어 냄)
+        if not kind and receiving and _INCOME.search(t) and _CAP.search(r) and not _CAP.search(t) \
+                and not (o_rx and o_rx.search(t)):
             kind = "우리가 받을 금액·비율에 상한을 새로 씌움"
-        if not kind and _FAULT.search(r) and not _FAULT.search(t) \
-                and not any(re.search(re.escape(n) + r"\s*(?:의|이|가|은|는)?\s*(?:자신의\s*)?" + _FAULT.pattern, r) for n in ours):
+        if not kind and _FAULT.search(r) and not _FAULT.search(t) and not (o_rx and o_rx.search(t)) \
+                and not any(re.search(_name_rx(n) + r"\s*(?:의|이|가|은|는)?\s*(?:자신의\s*)?(?:" + _FAULT.pattern + ")", r)
+                            for n in ours):
             kind = "상대방 책임에 귀책 요건을 새로 붙임"
         if kind:
             res.append({"id": _s(it.get("id")), "kind": kind, "target": t, "replacement": r,
@@ -116,6 +129,37 @@ def supersede(out: dict[str, Any], extra: dict[str, Any], flagged: set[str]) -> 
     return out, {**extra, "issues": rest}, done
 
 
+_CIRC = "①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳"
+
+
+def renumber_inserts(out: dict[str, Any]) -> dict[str, Any]:
+    """같은 조에 항을 새로 넣는 수정 둘이 같은 번호(⑧ 두 번)를 쓰면 재검사에서 둘 다 보류된다(2026-12-18 실측: 광고 계약 제5조).
+    뒤에 오는 신설 항 번호를 하나씩 올린다(위치 문구도 함께)."""
+    used: dict[str, set[str]] = {}
+    issues = []
+    for it in out.get("issues") or []:
+        it = dict(it)
+        rw = dict(it.get("rewrite") or {})
+        repl, loc = _s(rw.get("replacement_text")), _s(rw.get("location"))
+        m_art = re.search(r"제\s*(\d+)\s*조", loc)
+        m_no = re.match(r"\s*([①-⑳])", repl)
+        if not _s(rw.get("target_text")).strip() and m_art and m_no and "신설" in loc:
+            art, no = m_art.group(1), m_no.group(1)
+            taken = used.setdefault(art, set())
+            if no in taken:
+                k = _CIRC.index(no)
+                while k < len(_CIRC) - 1 and _CIRC[k] in taken:
+                    k += 1
+                new = _CIRC[k]
+                rw["replacement_text"] = repl.replace(no, new, 1)
+                rw["location"] = loc.replace(no, new)
+                it["rewrite"] = rw
+                no = new
+            taken.add(no)
+        issues.append(it)
+    return {**out, "issues": issues}
+
+
 def drop_noop(out: dict[str, Any]) -> dict[str, Any]:
     """번호를 원문대로 되돌린 뒤 원문과 같아진 수정 — 고칠 것이 없으므로 수정 문구를 지운다. 수정만 하던 낮음 쟁점은 뺀다."""
     keep = []
@@ -131,7 +175,8 @@ def drop_noop(out: dict[str, Any]) -> dict[str, Any]:
 
 def drop_unfounded(out: dict[str, Any], contract_text: str) -> tuple[dict[str, Any], list[dict[str, str]]]:
     """재검토 뒤에도 근거 법령 없이 우리 권리를 줄이는 수정은 걷어 낸다(쟁점째 — 우리에게 불리한 요구를 상대방에게 보내지 않는다)."""
-    bad = {f["id"]: f for f in weakening(out, contract_text) if not f["basis"]}
+    # 확실한 것(우리 단독 동의권을 합의로)만 걷어 낸다 — 상한·귀책 요건은 맥락에 따라 우리에게 유리할 수 있어 재검토에만 맡긴다
+    bad = {f["id"]: f for f in weakening(out, contract_text) if not f["basis"] and f["kind"].startswith("우리 단독 동의")}
     if not bad:
         return out, []
     return ({**out, "issues": [i for i in out.get("issues") or [] if _s(i.get("id")) not in bad]},

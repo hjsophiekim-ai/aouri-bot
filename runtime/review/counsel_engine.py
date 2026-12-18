@@ -332,10 +332,11 @@ def review(*, contract_text: str, entity: str, review_focus: str, answers: dict[
     # 결과물 정확성(원칙 30·31, 2026-12-18): 주민등록번호 가림, 같은 문장 중복 수정 정리, 근거 없는 우리 권리 약화 제거,
     # 원문 호 번호 유지, 검토 과정 말 제거
     from runtime.review.checklists.our_side import (dedupe_rewrites, drop_noop, drop_unfounded, keep_item_number,
-                                                    mask_rrn, strip_process_words)
+                                                    mask_rrn, renumber_inserts, strip_process_words)
 
     out = mask_rrn(out, contract_text)
     out = dedupe_rewrites(out)
+    out = renumber_inserts(out)
     out, direction_dropped = drop_unfounded(out, contract_text)
     fixed_issues = []
     for it in out.get("issues") or []:
@@ -350,7 +351,9 @@ def review(*, contract_text: str, entity: str, review_focus: str, answers: dict[
         fixed_issues.append(it)
     out = drop_noop({**out, "issues": fixed_issues})
     # 사내변호사의 우선순위 — 협상 요구를 사업팀이 쓸 분량으로, 확인 질문은 서명 전에 꼭 필요한 것만(원칙 27, 2026-12-17)
-    out = prioritize(out)
+    from runtime.review.checklists.deal_operations import is_affiliate_deal
+
+    out = prioritize(out, affiliate=is_affiliate_deal(review_focus or "", *[str(v) for v in (answers or {}).values()]))
     # 사용자 답변·요청·계약서 메모에 나온 값은 지어낸 숫자가 아니다 — 빈칸으로 바꾸지 않는다
     allowed = "\n".join([review_focus or "", *[str(v) for v in (answers or {}).values()], *notes])
     pr = P.to_review(out, contract_text=contract_text, allowed_text=allowed)

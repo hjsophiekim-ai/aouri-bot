@@ -121,8 +121,13 @@ def operations_gaps(out: dict[str, Any], contract_text: str) -> list[dict[str, s
         return []
     gaps: list[dict[str, str]] = []
     handled: list[str] = []
-    gaps += structure_gaps(out, handled)
-    gaps += linked_and_promise_gaps(out, text, handled)
+    # 뼈대·안전망으로 다룬 쟁점은 우선순위에서 가산만 한다 — 운영 장치(ops_handled)처럼 분량 제한에서 모두 빼면 쟁점이 24건까지
+    # 불었다(2026-12-18 실측: 건설 도급)
+    frame: list[str] = []
+    gaps += structure_gaps(out, frame)
+    gaps += linked_and_promise_gaps(out, text, frame)
+    if frame:
+        out["frame_handled"] = sorted(set(frame))
     gaps += promised_edit_gaps(out, text)
     if not we_pay(out, text):
         if handled:
@@ -295,18 +300,27 @@ _END_LINK = re.compile(r"(?:원\s*임대차|원\s*도급|원\s*계약|임대차\
                        r"(?:본\s*계약|이\s*계약|전대차|this\s+(?:agreement|contract|sub))[^.\n]{0,40}(?:종료|해지|소멸|끝|terminat)", _I)
 _PROMISE = re.compile(r"보장한다|보장하여야|우선권을\s*부여|우선권을\s*준다|보증한다|책임진다|손실을\s*보전|"
                       r"\bguarantee[sd]?\b|\bshall\s+ensure\b|\bundertakes?\s+to\b", _I)
-_BAN = re.compile(r"(?:양도|전전대|전대|재위탁|재하도급|하도급|담보로\s*제공)[^.\n]{0,40}(?:할\s*수\s*없|하여서는\s*아니|금지)", _I)
+_BAN = re.compile(r"(?:양도|전전대|전대|재위탁|재하도급|하도급|담보로\s*제공)[^.\n]{0,40}(?:할\s*수\s*없|하여서는\s*아니|하지\s*못한|(?:을|를|는)\s*금지|금지(?:한다|하며|된다|되며|되어))", _I)
 _ADVANCE = re.compile(r"(?:납부|지급|대납|부담)하고[^.\n]{0,40}청구", _I)
 _DEADLINE = re.compile(r"\d+\s*(?:일|영업일|days?)\s*(?:이내|안에|내|within)|within\s+\d+|즉시\s*(?:지급|상환|반환)", _I)
 
 
-def _our_names(out: dict[str, Any], text: str) -> list[str]:
+def _our_names(out: dict[str, Any], text: str, short: bool = False) -> list[str]:
+    """우리 호칭. short=True 면 "갑"·"을" 같은 한 글자 호칭도(주어 판정 정규식 subject_rx 로만 쓴다 — 낱말 포함 검사에 쓰면
+    조사 '을' 이 모두 걸린다)."""
     from runtime.review.direction_gate import resolve_party_label
 
     o = _s((out.get("our_party") or {}).get("label"))
     names = {x for x in (o, resolve_party_label(o, text)) if x}
     names |= {re.sub(r"\s*[(（].*$", "", n).strip(" “”\"'") for n in list(names)}
-    return [n for n in names if len(n) >= 2]
+    return [n for n in names if n and (short or len(n) >= 2)]
+
+
+def subject_rx(names: list[str]) -> re.Pattern[str] | None:
+    """그 호칭이 주어로 쓰였는가 — “을”은 / 을은 / 전대인이 (한 글자 호칭은 앞뒤가 한글이 아니어야)."""
+    alts = [rf"(?<![가-힣])[“\"'‘]?{re.escape(n)}[”\"'’]?\s*(?:은|는|이|가|측은|측이)(?![가-힣])" if len(n) == 1
+            else rf"{re.escape(n)}[”\"'’]?\s*(?:은|는|이|가|측은|측이)\b" for n in names if n]
+    return re.compile("|".join(alts)) if alts else None
 
 
 def _touched(out: dict[str, Any], sentence: str, still: re.Pattern[str] | None = None) -> str:
@@ -332,6 +346,7 @@ def linked_and_promise_gaps(out: dict[str, Any], text: str, handled: list[str]) 
     · 우리가 대신 낸 비용을 상대방에게 청구하는데 상환 기한이 없음"""
     gaps: list[dict[str, str]] = []
     ours = _our_names(out, text)
+    o_rx = subject_rx(_our_names(out, text, short=True))
     if _UPSTREAM.search(text) and _SUB_DEAL.search(text[:1500]) \
             and not _END_LINK.search(text):
         if any(_END_LINK.search(_s((i.get("rewrite") or {}).get("replacement_text"))) for i in out.get("issues") or []):
@@ -342,10 +357,8 @@ def linked_and_promise_gaps(out: dict[str, Any], text: str, handled: list[str]) 
                          "ask": "원계약이 기간 만료 전에 해지·기타 사유로 끝나면 이 계약도 함께 끝나게 하고, 그때 서로 손해배상을 "
                                 "청구하지 않거나 원계약 종료에 귀책이 있는 쪽이 부담하게 하는 항을 계약기간 조에 신설하라."})
     for sent in _sentences_with(_PROMISE, text):
-        if not ours or not any(n in sent for n in ours):
-            continue
         # 우리가 주어(…인은/는/이/가 … 보장한다)인 약속만 — 상대방이 우리에게 하는 보증은 우리에게 유리하다
-        if not any(re.search(rf"{re.escape(n)}\s*(?:은|는|이|가|측은|측이)\b", sent) for n in ours):
+        if not (o_rx and o_rx.search(sent)):
             continue
         hid = _touched(out, sent, _PROMISE)
         if hid:
@@ -358,7 +371,8 @@ def linked_and_promise_gaps(out: dict[str, Any], text: str, handled: list[str]) 
                      "ask": "우리가 지는 이 약속이 꼭 필요한지, 원계약·우리 통제 범위 안인지 판단해 한정하거나 삭제하는 문구를 써라 "
                             "(보장 → 우선 협의·별도 합의, 확정 의무 → 노력 의무). 유지가 맞으면 그 이유를 쟁점 action 에 적는다."})
     # 상대방의 양도·전전대·재위탁 금지는 있는데 위반을 해지 사유로 두지 않음(2026-12-18 실측: 전대차 제12조 무단 전전대)
-    ban = [x for x in _sentences_with(_BAN, text) if not (ours and any(re.search(rf"{re.escape(n)}\s*(?:은|는|이|가)", x) for n in ours))]
+    o_rx = subject_rx(_our_names(out, text, short=True))
+    ban = [x for x in _sentences_with(_BAN, text) if not (o_rx and o_rx.search(x))]
     if ban:
         term = " ".join(_sentences_with(re.compile(r"해지|해제|terminat", _I), text))
         # 금지 조항의 조 번호 — 그 문장 안, 없으면 바로 앞 조 머리글
@@ -379,7 +393,7 @@ def linked_and_promise_gaps(out: dict[str, Any], text: str, handled: list[str]) 
                          "ask": "상대방이 금지 조항(무단 양도·전전대·재위탁 등)을 위반하면 우리가 서면 통지로 즉시 해지할 수 있게 "
                                 "해지 사유 조에 호를 더하라(기존 호 번호는 바꾸지 말고 마지막 호 뒤에)."})
     for sent in _sentences_with(_ADVANCE, text):
-        if ours and any(n in sent for n in ours) and not _DEADLINE.search(sent):
+        if o_rx and o_rx.search(sent) and not _DEADLINE.search(sent):
             hid = _touched(out, sent)
             if hid:
                 handled.append(hid)
@@ -467,7 +481,16 @@ def _score(it: dict[str, Any], requested: set[str]) -> int:
     return 30
 
 
-def prioritize(out: dict[str, Any]) -> dict[str, Any]:
+MAX_AFFILIATE_ITEMS = 5
+_AFFILIATE = re.compile(r"계열사|계열\s*회사|관계\s*회사|그룹사|같은\s*그룹|affiliate", _I)
+
+
+def is_affiliate_deal(*texts: str) -> bool:
+    """사업부가 계열사·관계회사 거래라고 한 계약 — 분쟁 가능성이 낮아 수정 요구를 적게(원칙 27, 2026-12-18 실측: 계열사 전대차 17건)."""
+    return any(_AFFILIATE.search(_s(t)) for t in texts)
+
+
+def prioritize(out: dict[str, Any], affiliate: bool = False) -> dict[str, Any]:
     """사내변호사의 선별(2026-12-17 지시: "사업부 요청은 반드시, 나머지는 실무상 실제로 문제될 것만").
 
     - 사업부 요청과 연결된 쟁점(나뉜 수정 포함)·당사자 정정·운영 장치 보완은 항상 남긴다.
@@ -477,10 +500,14 @@ def prioritize(out: dict[str, Any]) -> dict[str, Any]:
     - 확인 질문은 서명 전에 꼭 필요한 MAX_CONFIRM_QUESTIONS 개.
     """
     issues = [dict(it) for it in out.get("issues") or []]
-    requested = {_s(i) for a in out.get("answers") or [] if isinstance(a, dict) for i in a.get("issue_ids") or []}
+    # 사업부의 구체 요청에 답한 쟁점만 — "체결해도 되는가" 같은 포괄 질문의 답은 쟁점을 거의 다 가리켜, 모두 분량 제한에서 빠졌다
+    # (2026-12-18 실측: 계열사 전대차 15건). 한 답이 4건 이상을 가리키면 포괄 답으로 보고 보호하지 않는다.
+    requested = {_s(i) for a in out.get("answers") or [] if isinstance(a, dict) and len(a.get("issue_ids") or []) <= 3
+                 for i in a.get("issue_ids") or []}
     requested |= {_base(i) for i in requested}
     # 엔진이 스스로 넣은 운영 장치(납기 확정·지체상금 등) — 보완 호출 대신 이것으로 다뤘으니 같은 대접으로 남긴다
     requested |= {_s(i) for i in out.get("ops_handled") or []}
+    frame = {_s(i) for i in out.get("frame_handled") or []}
     orig_low = {id(it) for it in issues if _s(it.get("risk")) == "LOW"}
 
     def negotiable(it: dict[str, Any]) -> bool:
@@ -492,8 +519,9 @@ def prioritize(out: dict[str, Any]) -> dict[str, Any]:
             groups.setdefault(_base(_s(it.get("id"))), []).append(it)
     fixed = [g for g in groups if any(_always(_s(it.get("id")), requested, _s(it.get("title"))) for it in groups[g])]
     rest = [g for g in groups if g not in fixed]
-    rest.sort(key=lambda g: -max(_score(it, requested) for it in groups[g]))
-    room = max(0, MAX_NEGOTIATION_ITEMS - len(fixed))
+    # 뼈대 점검(연결·구조·의무)으로 다룬 쟁점은 같은 등급 안에서 먼저 남긴다
+    rest.sort(key=lambda g: -max(_score(it, requested) + (15 if _s(it.get("id")) in frame else 0) for it in groups[g]))
+    room = max(0, (MAX_AFFILIATE_ITEMS if affiliate else MAX_NEGOTIATION_ITEMS) - len(fixed))
     demoted: list[str] = []
     for g in rest[room:]:
         for it in groups[g]:
@@ -502,6 +530,10 @@ def prioritize(out: dict[str, Any]) -> dict[str, Any]:
     # 엔진이 처음부터 정리 수준으로 본 항목은 몇 건만 — 실익이 작은 수정을 상대방에게 줄줄이 보내지 않는다
     minor = [it for it in issues if id(it) in orig_low and _s(it.get("action_type")) in ("필수수정", "권장수정")
              and not _always(_s(it.get("id")), requested, _s(it.get("title")))]
+    if affiliate:
+        # 계열사 거래에 보증금·담보 같은 새 채권 확보 요구는 보내지 않는다 — 사업부 결정·수용 가능한 위험으로 둔 것도 정리 대상에서 뺀다
+        issues = [it for it in issues if not (_s(it.get("action_type")) in ("사업부 결정", "수용 가능한 위험")
+                                              and re.search(r"보증금|담보|보증보험", _s(it.get("title"))))]
     drop = {id(it) for it in minor[MAX_MINOR_ITEMS:]}
     dropped = [_s(it.get("id")) for it in issues if id(it) in drop]
     issues = [it for it in issues if id(it) not in drop]
