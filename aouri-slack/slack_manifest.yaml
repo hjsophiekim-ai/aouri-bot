@@ -1,0 +1,30 @@
+# 슬랙 앱 만들기: https://api.slack.com/apps > Create New App > From an app manifest > 이 내용을 붙여 넣는다.
+display_information:
+  name: 아우리봇
+  description: 퍼시스그룹 사내 법무 도우미 — 간단한 법률 질문에 답하고, 계약서 검토는 아우리봇 화면으로 안내합니다.
+  background_color: "#2c3e50"
+features:
+  app_home:
+    home_tab_enabled: false
+    messages_tab_enabled: true
+    messages_tab_read_only_enabled: false
+  bot_user:
+    display_name: 아우리봇
+    always_online: true
+oauth_config:
+  scopes:
+    bot:
+      - app_mentions:read
+      - chat:write
+      - im:history
+      - im:read
+settings:
+  event_subscriptions:
+    bot_events:
+      - app_mention
+      - message.im
+  interactivity:
+    is_enabled: false
+  org_deploy_enabled: false
+  socket_mode_enabled: true
+  token_rotation_enabled: false
