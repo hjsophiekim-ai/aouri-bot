@@ -118,7 +118,7 @@ SCHEMA: dict[str, Any] = _obj({
 # 또는 맨 위 문자열 배열 하나만 더해도 API 가 400("compiled grammar is too large")을 돌려주고 모든 검토가 기존 엔진으로
 # 떨어졌다. 양보안·상대방용 사유는 action 문장 끝에 표지("양보안:", "상대방 사유:")로 받고 split_action 이 나눈다.
 
-_RX_ACTION_TAG = re.compile(r"\s*(?:/\s*)?(양보안|상대방\s*사유|실익|수용\s*가능성)\s*[:：]\s*")
+_RX_ACTION_TAG = re.compile(r"\s*(?:/\s*)?(양보안|상대방\s*사유|실익|수용\s*가능성|우리\s*영향)\s*[:：]\s*")
 
 
 def action_parts(action: str) -> dict[str, str]:
@@ -127,6 +127,9 @@ def action_parts(action: str) -> dict[str, str]:
     out = {"main": parts[0].strip(), "benefit": "", "acceptance": "", "fallback": "", "note": ""}
     for tag, val in zip(parts[1::2], parts[2::2]):
         val = val.strip().rstrip("/").strip()
+        if tag.startswith("우리"):
+            out["our_effect"] = val      # 우리 영향(강화·중립·약화 — 원칙 29) — 법무 기록용, 사업팀·상대방 문장에 섞지 않는다
+            continue
         key = ("fallback" if tag.startswith("양보") else "benefit" if tag == "실익"
                else "acceptance" if tag.startswith("수용") else "note")
         out[key] = val
@@ -698,6 +701,7 @@ def to_review(out: dict[str, Any], *, contract_text: str, allowed_text: str = ""
             "fallback": split_action(_s(it.get("action")))[1],
             "counterparty_note": split_action(_s(it.get("action")))[2],
             "benefit": action_parts(_s(it.get("action")))["benefit"],
+            "our_effect": action_parts(_s(it.get("action"))).get("our_effect", ""),
             "acceptance": action_parts(_s(it.get("action")))["acceptance"],
         })
     kept = {c["finding_id"] for c in crs}

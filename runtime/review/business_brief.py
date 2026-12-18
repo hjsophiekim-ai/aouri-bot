@@ -156,6 +156,8 @@ _GLOSSARY: tuple[tuple[str, str], ...] = (
     ("연대보증", "임대인 등 주채무자가 못 갚으면 보증인에게 곧바로 청구할 수 있는 보증"),
     ("대위변제", "상대방 빚을 대신 갚고 그만큼을 받을 권리를 갖는 것"),
     ("상계", "서로 줄 돈을 맞비겨 없애는 것"),
+    ("전대인", "빌린 공간을 다시 빌려주는 사람"),
+    ("전차인", "빌린 공간을 다시 빌리는 사람"),
     ("전대", "빌린 공간을 다시 남에게 빌려주는 것"),
     ("대항력", "새 소유자 등 제3자에게도 임차권을 주장할 수 있는 힘"),
     ("이용허락", "저작물을 정해진 범위에서 쓸 수 있게 허락받는 것"),
@@ -1318,12 +1320,17 @@ def _gloss_apply(concl: list[str], *groups: list[BriefItem]) -> None:
             quoted = [(m.start(), m.end()) for m in _RX_QUOTE_SPAN.finditer(s)]
             i = next((m.start() for m in re.finditer(re.escape(term), s)
                       if not any(a <= m.start() < b for a, b in quoted)
-                      and not (m.start() > 0 and re.match(r"[가-힣]", s[m.start() - 1]))), -1)
+                      and not (m.start() > 0 and re.match(r"[가-힣]", s[m.start() - 1]))
+                      # 더 긴 용어의 일부("전대인" 의 "전대")에는 짧은 용어 풀이를 붙이지 않는다(2026-12-18: "전대인(빌려주는 것)")
+                      and not any(t2 != term and t2.startswith(term) and s.startswith(t2, m.start()) for t2, _ in _GLOSSARY)
+                      # 더 긴 낱말의 앞부분("전대료")에는 풀이를 끼워 넣지 않는다(2026-12-18: "전대(…)료")
+                      and (not re.match(r"[권인자]?[가-힣]", s[m.end():m.end() + 2])
+                           or re.match(r"[권인자]?[은는이가을를의에로와과도만하한할해되된\s]", s[m.end():m.end() + 2]))), -1)
             if i < 0:
                 continue
             j = i + len(term)
             # 낱말 끝(조사 앞)까지 — "근저당권은" 의 "근저당권" 뒤에 붙인다.
-            m = re.match(r"[권인자]?", s[j:])
+            m = re.match(r"[권인자]?", s[j:]) if not any(t2 != term and t2.startswith(term) for t2, _ in _GLOSSARY) else None
             j += len(m.group(0)) if m else 0
             if s[j:j + 1] in ("(", "（"):
                 continue   # 이미 괄호가 붙은 낱말(근저당권(채권최고액 3억 원))에 설명 괄호를 또 붙이지 않는다
@@ -1359,7 +1366,9 @@ def hold_item(brief: BusinessBrief, item: BriefItem, reason: str) -> None:
         item.status_reason = "; ".join(x for x in (item.status_reason if item.status_reason != reason else "", reason) if x)
     item.impact = item.impact or "확인 전까지 현재 문구가 유지됩니다."
     mine = {id(e) for e in item.edits} | {id(e) for e in brief.appendix if getattr(e, "_item", None) is item}
-    if mine or item.kind == KIND_REVISION:
+    # 거둔 수정 문구가 있을 때만 "문구를 따로 드립니다" 라고 쓴다 — 처음부터 문구가 없던 확인 쟁점에 그 말을 붙이면 지키지 않을
+    # 약속이 된다(2026-12-18 실측: 체결 전 확인 쟁점에 "법무가 문구를 마저 확인한 뒤 따로 드립니다")
+    if mine or (item.kind == KIND_REVISION and item.action_type in ("필수수정", "권장수정")):
         setattr(item, "_wording_held", True)
     brief.appendix = [e for e in brief.appendix if id(e) not in mine]
     item.edits = []
@@ -1489,10 +1498,13 @@ def brief_sections(b: BusinessBrief) -> list[tuple[str, list[tuple[str, str]]]]:
         _change_block(s3, it)
         _hold_line(s3, it)
     if folded:
-        s3.append(("h", "기타 정리 사항(낮음) — 변경추적본에 함께 반영, 협상 대상 아님"))
+        # "변경추적본에 함께 반영" 은 실제로 반영된 것에만(2026-12-18 실측: 반영되지 않은 낮음 수정까지 반영했다고 적음)
+        s3.append(("h", "기타 정리 사항(낮음) — 협상 대상 아님"))
         for it in folded:
             where = ", ".join(c for c in it.clauses if c)
-            s3.append(("p", f"· {it.no} {it.title}" + (f" ({where})" if where else "")))
+            done = any(e.new_text and (not e.applied or e.applied == "applied") for e in it.edits)
+            s3.append(("p", f"· {it.no} {it.title}" + (f" ({where})" if where else "")
+                       + (" — 변경추적본에 반영" if done else " — 상대방과 문구 정리 필요")))
     if not s3:
         s3.append(("p", "그 밖에 고칠 조항은 없습니다."))
     out.append(("3. 쟁점별 요약 (위험도순)", s3))

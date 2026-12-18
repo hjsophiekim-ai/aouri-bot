@@ -966,7 +966,10 @@ def build_redline_docx(
         # 조건이 든 제4조 제2항을, 참고 문안이 제1조 소재지 줄을 덮었다).
         and (str(cr.get("risk_tier") or "").upper() in ("HIGH", "MEDIUM")
              # 국제계약 체크리스트의 LOW 수정은 전달본에 싣는 실무 항목이다 — 원문 정확 일치로 위치가 정해져 있다
-             or bool(cr.get("is_cross_border_check")))
+             or bool(cr.get("is_cross_border_check"))
+             # 사내변호사 엔진의 낮음 수정은 원문 그대로의 바꿀 문장으로 자리가 정해져 있고 전달본에 "반영" 으로 적힌다 —
+             # 빠뜨리면 주민등록번호·관할 정리가 약속만 되고 수정본에 없었다(2026-12-18 실측)
+             or (bool(cr.get("is_prototype")) and str((cr.get("redline_instruction") or {}).get("target_text") or "").strip() != ""))
     ]
 
     # 항 신설은 교체를 마친 뒤 항 번호 순으로 넣는다 — 같은 조 끝에 차례로 붙이므로 처리 순서가 곧 항 순서다

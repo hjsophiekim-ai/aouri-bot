@@ -141,8 +141,11 @@ def current_stage() -> str:
     return _STAGE.get()
 
 
-def _challenge_focus(review_focus: str, out: dict[str, Any]) -> str:
-    """시니어 재검토 지시 — 첫 검토가 '유지'로 넘긴 조를 반대 입장에서 다시 본다(같은 절차·같은 출력 형식)."""
+def _challenge_focus(review_focus: str, out: dict[str, Any], contract_text: str = "") -> str:
+    """시니어 재검토 지시 — 첫 검토가 '유지'로 넘긴 조를 반대 입장에서 다시 본다(같은 절차·같은 출력 형식).
+    우리 권리를 줄이는 1차 수정 문구는 근거와 대안을 다시 따지게 한다(our_side.weakening, 2026-12-18)."""
+    from runtime.review.checklists.our_side import direction_focus, weakening
+
     kept = [str(r.get("clause_path") or "") for r in out.get("clause_sweep") or [] if str(r.get("verdict")) == "유지"]
     found = [f"- {i.get('clause_path')}: {i.get('title')}"
              + (f" — 지적: {str(i.get('problem') or '')[:220]}" if str(i.get("problem") or "").strip() else "")
@@ -177,7 +180,9 @@ def _challenge_focus(review_focus: str, out: dict[str, Any]) -> str:
         "1차 수정 문구:\n" + ("\n".join(edits) or "- (없음)") + "\n"
         "1차 검토가 놓친 쟁점만 issues 에 새로 쓴다. 1차 검토에 이미 있는 쟁점은 다시 쓰지 않는다. 문제가 없으면 issues 를 빈 배열로 둔다. "
         "통상적이고 우리에게 해가 없는 조항은 쟁점으로 만들지 않는다. answers 는 빈 배열로 둔다. "
-        "clause_sweep 에는 다시 본 조의 최종 판정을 남긴다.")
+        "clause_sweep 에는 다시 본 조의 최종 판정을 남긴다. 결과 문장(problem·current·action)에는 '1차 검토'·'재검토' 같은 "
+        "검토 과정 말을 쓰지 않는다 — 사업팀과 상대방이 읽는 문장이다."
+        + direction_focus(weakening(out, contract_text)))
 
 
 def _merge(first: dict[str, Any], extra: dict[str, Any], prefix: str = "S") -> dict[str, Any]:
@@ -262,7 +267,7 @@ def review(*, contract_text: str, entity: str, review_focus: str, answers: dict[
     jobs: dict[str, Any] = {}
     with ThreadPoolExecutor(max_workers=2) as pool:
         if second_pass_enabled() and not first_only:
-            jobs["challenge"] = pool.submit(call, review_focus=_challenge_focus(review_focus, out), **kw)
+            jobs["challenge"] = pool.submit(call, review_focus=_challenge_focus(review_focus, out, contract_text), **kw)
         if gaps:
             # 거래 운영 장치(검수 연동 대금·확정 납기·지체상금·하자 보완·비용 한도·지급기한·종료 정산·중립 분쟁 해결) — 우리가 대금을
             # 내는 계약에서 계약서에 없고 엔진도 다루지 않았으면 그 항목만 다시 맡겨 문구까지 받는다(절차 지침 원칙 26, 2026-12-17)
@@ -272,10 +277,14 @@ def review(*, contract_text: str, entity: str, review_focus: str, answers: dict[
         try:
             rec3 = jobs["challenge"].result()
             n0 = len(out.get("issues") or [])
-            out = _merge(out, rec3["output"], prefix="R")
+            # 우리 권리를 줄인 1차 수정과 같은 원문 문장을 재검토가 다시 썼으면 그 문구로 바꾼다(원칙 29)
+            from runtime.review.checklists.our_side import supersede, weakening
+
+            out, extra3, superseded = supersede(out, rec3["output"], {f["id"] for f in weakening(out, contract_text)})
+            out = _merge(out, extra3, prefix="R")
             usd += float(rec3.get("usd") or 0.0)
             secs += float(rec3.get("seconds") or 0.0)
-            challenge = {"added": len(out.get("issues") or []) - n0}
+            challenge = {"added": len(out.get("issues") or []) - n0, **({"superseded": superseded} if superseded else {})}
         except Exception as exc:  # noqa: BLE001 - 재검토 실패는 1차 결과를 버리지 않는다
             challenge = {"error": str(exc)[:300]}
     operations = None
@@ -320,11 +329,32 @@ def review(*, contract_text: str, entity: str, review_focus: str, answers: dict[
     from runtime.review.checklists.provider_exposure import ensure_exposure
 
     out = ensure_exposure(out, contract_text)
+    # 결과물 정확성(원칙 30·31, 2026-12-18): 주민등록번호 가림, 같은 문장 중복 수정 정리, 근거 없는 우리 권리 약화 제거,
+    # 원문 호 번호 유지, 검토 과정 말 제거
+    from runtime.review.checklists.our_side import (dedupe_rewrites, drop_noop, drop_unfounded, keep_item_number,
+                                                    mask_rrn, strip_process_words)
+
+    out = mask_rrn(out, contract_text)
+    out = dedupe_rewrites(out)
+    out, direction_dropped = drop_unfounded(out, contract_text)
+    fixed_issues = []
+    for it in out.get("issues") or []:
+        it = dict(it)
+        rw = dict(it.get("rewrite") or {})
+        if rw.get("target_text") and rw.get("replacement_text"):
+            rw["replacement_text"] = keep_item_number(str(rw["target_text"]), str(rw["replacement_text"]))
+            it["rewrite"] = rw
+        for f in ("problem", "current", "action", "title"):
+            if it.get(f):
+                it[f] = strip_process_words(str(it[f]))
+        fixed_issues.append(it)
+    out = drop_noop({**out, "issues": fixed_issues})
     # 사내변호사의 우선순위 — 협상 요구를 사업팀이 쓸 분량으로, 확인 질문은 서명 전에 꼭 필요한 것만(원칙 27, 2026-12-17)
     out = prioritize(out)
     # 사용자 답변·요청·계약서 메모에 나온 값은 지어낸 숫자가 아니다 — 빈칸으로 바꾸지 않는다
     allowed = "\n".join([review_focus or "", *[str(v) for v in (answers or {}).values()], *notes])
     pr = P.to_review(out, contract_text=contract_text, allowed_text=allowed)
+    pr.dropped.extend(direction_dropped)
     # 한 쟁점의 여러 문장 수정은 전달본에서 한 쟁점으로(쟁점 수를 문장 수로 세지 않는다 — 원칙 27, 2026-12-17)
     from runtime.review.checklists.deal_operations import group_for_brief
 
@@ -392,7 +422,8 @@ def counsel_type_label(checklist: list[dict[str, Any]]) -> str:
         t = re.sub(r"^\s*[A-Z](?:\s*[.)]|\s)\s*", "", raw).strip()
         t = re.sub(r"\s*[(（].*$", "", t).strip()
         t = re.sub(r"\s*—.*$", "", t).strip()
-        if t and t != "공통":
+        # 뼈대 점검 줄(연결·구조·의무)은 계약 유형이 아니다 — 유형 이름으로 쓰지 않는다(2026-12-18)
+        if t and t not in ("공통", "연결", "구조", "의무"):
             counts[t] = counts.get(t, 0) + 1
     return max(counts, key=counts.get) if counts else ""
 
@@ -425,6 +456,8 @@ def apply(*, clause_results: list[dict[str, Any]], meta: dict[str, Any], run: di
         item = re.sub(r"^\s*필수\s*[:：]\s*", "", str(row.get("item") or "")).strip()
         if not item or item.startswith("함정") or st not in ("없음", "불충분"):
             continue
+        if str(row.get("type") or "").strip() in ("연결", "구조", "의무"):
+            continue   # 뼈대 점검 줄은 보완 호출(structure_gaps)이 문구까지 받는다 — 여기서 확인 사항으로 따로 싣지 않는다
         if any(str(i) in ids for i in row.get("issue_ids") or []):
             continue
         # 항목 이름만으로 무엇을 넣을지 알 수 없는 줄("정의·예외 — 불충분")은 사업팀이 할 일이 없다 — 법무 기록에만 둔다(2026-12-09)

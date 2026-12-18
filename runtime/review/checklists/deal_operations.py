@@ -112,13 +112,22 @@ def _handled(out: dict[str, Any], repl_rx: str, anchors: list[str] | None = None
 
 
 def operations_gaps(out: dict[str, Any], contract_text: str) -> list[dict[str, str]]:
-    """우리가 대금을 내는데 계약서에 없고 엔진도 다루지 않은 운영 장치. [{key, label, ask}]"""
+    """계약서에 없거나 약한데 엔진이 문구로 다루지 않은 장치. [{key, label, ask}]
+    ① 엔진이 스스로 그린 뼈대(연결·구조·의무 줄)에서 문구가 빠진 것 — 계약 유형·우리 역할과 무관하게 모든 계약
+    ② 연결 계약 종료 연동·우리 약속·대납 비용 상환 — 모든 계약의 안전망
+    ③ 우리가 대금을 내는 계약의 운영 장치(아래)"""
     text = _s(contract_text)
-    if not text.strip() or not we_pay(out, text):
+    if not text.strip():
         return []
     gaps: list[dict[str, str]] = []
-
     handled: list[str] = []
+    gaps += structure_gaps(out, handled)
+    gaps += linked_and_promise_gaps(out, text, handled)
+    gaps += promised_edit_gaps(out, text)
+    if not we_pay(out, text):
+        if handled:
+            out["ops_handled"] = sorted(set(handled))
+        return gaps
 
     def add(key: str, label: str, ask: str, repl_rx: str, anchors: list[str] | None = None) -> None:
         hid = _handled(out, repl_rx, anchors)
@@ -194,8 +203,9 @@ def operations_gaps(out: dict[str, Any], contract_text: str) -> list[dict[str, s
 def ops_followup_focus(review_focus: str, gaps: list[dict[str, str]]) -> str:
     lines = "\n".join(f"- [{g['key']}] {g['label']} → {g['ask']}" for g in gaps)
     return ((review_focus or "").rstrip() + "\n\n" if review_focus else "") + (
-        "[거래 운영 장치 보완 지시 — 절차 지침 원칙 26] 앞선 검토는 조항별 쟁점은 다뤘지만, 이 거래를 서명부터 분쟁까지 굴려 볼 때 "
-        "아래 장치가 계약서에 없거나 약한데 쟁점으로 다루지 않았다. 이번에는 아래 항목만 쟁점으로 써라. 각 쟁점은 계약서의 해당 문장을 "
+        "[거래 구조·운영 장치 보완 지시 — 절차 지침 뼈대·원칙 26] 앞선 검토는 조항별 쟁점은 다뤘지만, 이 거래 전체(연결 계약 "
+        "맞물림, 단계별 안전장치, 우리가 지는 의무)를 볼 때 아래 항목이 계약서에 없거나 약한데 수정 문구로 다루지 않았다. "
+        "이번에는 아래 항목만 쟁점으로 써라. 법령(강행법규) 범위 안에서 우리 쪽을 지키는 문구로 쓰고, action 에 우리 영향을 적는다. 각 쟁점은 계약서의 해당 문장을 "
         "`target_text` 로 그대로 복사해 고치거나(없으면 `location` 에 넣을 조·항을 적고 새 항으로), 계약서 언어로 바로 넣을 완성 문구를 쓴다. "
         "앞선 검토가 이미 고친 문장은 다시 고치지 말고, 같은 문장을 고쳐야 하면 그 쟁점과 합칠 수 있도록 같은 문장 전체를 다시 쓴다. "
         "정해지지 않은 상업 조건 값은 [ ] 로 둔다. 질문 답변과 다른 조의 쟁점은 다시 쓰지 않는다(answers·clause_sweep 은 빈 배열). "
@@ -212,7 +222,7 @@ def ops_issue_ids(issues: list[dict[str, Any]], gaps: list[dict[str, str]]) -> l
     extra: list[dict[str, Any]] = []
     for it in issues:
         iid = _s(it.get("id")).upper()
-        k = next((n for n, key in enumerate(keys, 1) if key in iid), 0)
+        k = next((n for n, key in enumerate(keys, 1) if re.search(rf"{re.escape(key)}(?![0-9])", iid)), 0)
         (by_key.setdefault(k, []) if k else extra).append(dict(it))
     out: list[dict[str, Any]] = []
     for k in sorted(by_key):
@@ -224,6 +234,199 @@ def ops_issue_ids(issues: list[dict[str, Any]], gaps: list[dict[str, str]]) -> l
         it["id"] = f"OP{len(keys) + j}"
         out.append(it)
     return out
+
+
+# ── 뼈대 점검(연결·구조·의무) — 엔진이 스스로 판정한 줄을 코드가 끝까지 챙긴다 ──────────────────────────
+
+_FRAME = ("연결", "구조", "의무")
+
+
+def _rw_ids(out: dict[str, Any]) -> set[str]:
+    return {_s(i.get("id")) for i in out.get("issues") or []
+            if _s((i.get("rewrite") or {}).get("replacement_text")).strip()}
+
+
+def frame_rows(out: dict[str, Any]) -> list[dict[str, Any]]:
+    """checklist 의 "연결 | 항목 | 상태 | 쟁점id" 줄."""
+    rows = []
+    for r in out.get("checklist") or []:
+        if isinstance(r, dict):
+            parts = [_s(r.get("type")), _s(r.get("item")), _s(r.get("status")), ",".join(r.get("issue_ids") or [])]
+        else:
+            parts = [x.strip() for x in _s(r).split("|")] + ["", "", "", ""]
+        typ = re.sub(r"\s+", "", parts[0])
+        if typ not in _FRAME:
+            continue
+        ids = [x.strip() for x in re.split(r"[,\s]+", parts[3]) if x.strip()]
+        rows.append({"type": typ, "item": parts[1].strip(), "status": re.sub(r"\s+", "", parts[2]), "ids": ids})
+    return rows
+
+
+def structure_gaps(out: dict[str, Any], handled: list[str]) -> list[dict[str, str]]:
+    """엔진이 '없음·불충분'(연결·구조) 또는 '한정·삭제'(의무)로 판정하고도 고치는 문구를 달지 않은 줄(2026-12-18 실측: 전대차에서
+    원임대차 종료 연동·우리 양수 보장 의무를 놓침). 판정만 하고 문구가 없으면 다시 맡긴다."""
+    have = _rw_ids(out)
+    gaps: list[dict[str, str]] = []
+    for r in frame_rows(out):
+        need = ("한정" in r["status"] or "삭제" in r["status"]) if r["type"] == "의무" \
+            else ("없음" in r["status"] or "불충분" in r["status"]) and "해당" not in r["status"]
+        if not need or not r["item"]:
+            continue
+        done = [i for i in r["ids"] if i in have]
+        if done:
+            handled += done
+            continue
+        ask = {"연결": "원계약과 맞물리도록 이 계약에 장치를 넣어라(원계약이 끝나면 이 계약도 끝남, 원계약 비용 변동 반영, 같은 의무 범위 등). "
+                       "없으면 그 주제 조에 항을 신설한다.",
+               "구조": "이 안전장치를 넣거나 보강하는 문구를 써라(법령 범위 안에서).",
+               "의무": f"우리가 지는 이 의무를 {'삭제' if '삭제' in r['status'] else '한정'}하는 문구로 고쳐라 — 보장은 우선 협의로, "
+                       "확정 의무는 노력 의무로, 원계약·우리 통제 범위 밖의 약속은 삭제."}[r["type"]]
+        gaps.append({"key": f"FR{len(gaps) + 1:02d}", "label": f"{r['type']} — {r['item']}", "ask": ask})
+    return gaps
+
+
+#: 이 계약이 다른 계약(원임대차·원도급·기본계약 등)에 물려 있다는 표시
+_UPSTREAM = re.compile(r"원\s*임대차|원\s*도급|원\s*계약|모\s*계약|소유자와의\s*임대차|부동산\s*소유자|임대인의\s*동의|"
+                       r"head\s+lease|superior\s+lease|prime\s+contract|main\s+contract", _I)
+#: 이 계약 자체가 하위 계약인가 — 당사자 정의어로 본다(일반 임대차의 "임대인 동의 없이 전대 금지" 는 해당 없음)
+_SUB_DEAL = re.compile(r"전대인|전차인|하수급인|재수탁자|sub-?less(?:or|ee)|subcontractor|sub-?licensee", _I)
+_END_LINK = re.compile(r"(?:원\s*임대차|원\s*도급|원\s*계약|임대차\s*계약|head\s+lease|prime\s+contract|main\s+contract)"
+                       r"[^.\n]{0,80}(?:종료|해지|해제|만료|소멸|terminat|expir)[^.\n]{0,120}"
+                       r"(?:본\s*계약|이\s*계약|전대차|this\s+(?:agreement|contract|sub))[^.\n]{0,40}(?:종료|해지|소멸|끝|terminat)", _I)
+_PROMISE = re.compile(r"보장한다|보장하여야|우선권을\s*부여|우선권을\s*준다|보증한다|책임진다|손실을\s*보전|"
+                      r"\bguarantee[sd]?\b|\bshall\s+ensure\b|\bundertakes?\s+to\b", _I)
+_BAN = re.compile(r"(?:양도|전전대|전대|재위탁|재하도급|하도급|담보로\s*제공)[^.\n]{0,40}(?:할\s*수\s*없|하여서는\s*아니|금지)", _I)
+_ADVANCE = re.compile(r"(?:납부|지급|대납|부담)하고[^.\n]{0,40}청구", _I)
+_DEADLINE = re.compile(r"\d+\s*(?:일|영업일|days?)\s*(?:이내|안에|내|within)|within\s+\d+|즉시\s*(?:지급|상환|반환)", _I)
+
+
+def _our_names(out: dict[str, Any], text: str) -> list[str]:
+    from runtime.review.direction_gate import resolve_party_label
+
+    o = _s((out.get("our_party") or {}).get("label"))
+    names = {x for x in (o, resolve_party_label(o, text)) if x}
+    names |= {re.sub(r"\s*[(（].*$", "", n).strip(" “”\"'") for n in list(names)}
+    return [n for n in names if len(n) >= 2]
+
+
+def _touched(out: dict[str, Any], sentence: str, still: re.Pattern[str] | None = None) -> str:
+    """그 문장을 고치는 엔진 수정이 있으면 쟁점 id. still: 수정 문구에 이 표현이 그대로 남아 있으면 고친 것으로 보지 않는다
+    (2026-12-18 실측: "우선권을 부여한다" 문장의 조항 번호만 고치고 우리 약속은 그대로 둔 수정을 '다룸' 으로 셈)."""
+    k = _key(sentence)
+    for it in out.get("issues") or []:
+        rw = it.get("rewrite") or {}
+        tk = _key(rw.get("target_text"))
+        repl = _s(rw.get("replacement_text"))
+        if repl.strip() and tk and len(tk) >= 8 and (tk[:30] in k or k[:30] in tk):
+            # 약속 표현을 바꿀 문장에 넣지 않았거나(번호만 고침) 수정 문구에 그대로 남겼으면 약속은 다루지 않은 것이다
+            if still is not None and (still.search(repl) or not still.search(_s(rw.get("target_text")))):
+                continue
+            return _s(it.get("id")) or "?"
+    return ""
+
+
+def linked_and_promise_gaps(out: dict[str, Any], text: str, handled: list[str]) -> list[dict[str, str]]:
+    """모든 계약의 안전망 — 엔진이 뼈대 줄을 빠뜨려도 코드가 본다.
+    · 연결 계약에 물린 하위 계약인데 원계약이 끝날 때 이 계약도 끝나는 장치가 없음
+    · 우리가 주어인 '보장·우선권·보증' 약속(원계약·통제 범위를 넘는지)
+    · 우리가 대신 낸 비용을 상대방에게 청구하는데 상환 기한이 없음"""
+    gaps: list[dict[str, str]] = []
+    ours = _our_names(out, text)
+    if _UPSTREAM.search(text) and _SUB_DEAL.search(text[:1500]) \
+            and not _END_LINK.search(text):
+        if any(_END_LINK.search(_s((i.get("rewrite") or {}).get("replacement_text"))) for i in out.get("issues") or []):
+            handled += [_s(i.get("id")) for i in out.get("issues") or []
+                        if _END_LINK.search(_s((i.get("rewrite") or {}).get("replacement_text")))]
+        else:
+            gaps.append({"key": "LINK-END", "label": "연결 계약 — 원계약이 중도에 끝나도 이 계약은 계속됨",
+                         "ask": "원계약이 기간 만료 전에 해지·기타 사유로 끝나면 이 계약도 함께 끝나게 하고, 그때 서로 손해배상을 "
+                                "청구하지 않거나 원계약 종료에 귀책이 있는 쪽이 부담하게 하는 항을 계약기간 조에 신설하라."})
+    for sent in _sentences_with(_PROMISE, text):
+        if not ours or not any(n in sent for n in ours):
+            continue
+        # 우리가 주어(…인은/는/이/가 … 보장한다)인 약속만 — 상대방이 우리에게 하는 보증은 우리에게 유리하다
+        if not any(re.search(rf"{re.escape(n)}\s*(?:은|는|이|가|측은|측이)\b", sent) for n in ours):
+            continue
+        hid = _touched(out, sent, _PROMISE)
+        if hid:
+            handled.append(hid)
+            continue
+        sent = re.sub(r"\[\s*페이지\s*\d+\s*\]", " ", sent)
+        sent = re.sub(r"\s+", " ", sent)
+        gaps.append({"key": f"OUR{len([g for g in gaps if g['key'].startswith('OUR')]) + 1}",
+                     "label": f"우리 약속 — {sent.strip()[:70]}",
+                     "ask": "우리가 지는 이 약속이 꼭 필요한지, 원계약·우리 통제 범위 안인지 판단해 한정하거나 삭제하는 문구를 써라 "
+                            "(보장 → 우선 협의·별도 합의, 확정 의무 → 노력 의무). 유지가 맞으면 그 이유를 쟁점 action 에 적는다."})
+    # 상대방의 양도·전전대·재위탁 금지는 있는데 위반을 해지 사유로 두지 않음(2026-12-18 실측: 전대차 제12조 무단 전전대)
+    ban = [x for x in _sentences_with(_BAN, text) if not (ours and any(re.search(rf"{re.escape(n)}\s*(?:은|는|이|가)", x) for n in ours))]
+    if ban:
+        term = " ".join(_sentences_with(re.compile(r"해지|해제|terminat", _I), text))
+        # 금지 조항의 조 번호 — 그 문장 안, 없으면 바로 앞 조 머리글
+        arts = set()
+        for b in ban:
+            m = re.search(r"제\s*(\d+)\s*조", b) or (list(re.finditer(r"(?m)^\s*제\s*(\d+)\s*조", text[:max(0, text.find(b.strip()[:20]))])) or [None])[-1]
+            if m:
+                arts.add(m.group(1))
+        # "채무변제를 목적으로 하는 재산양도"(도산 사유) 같은 낱말 일치는 금지 위반 해지가 아니다
+        covered = re.search(r"(?:무단|승인\s*없이|동의\s*없이)[^.\n]{0,30}(?:양도|전전대|전대|재위탁|하도급)|"
+                            r"(?:양도|전전대|재위탁|하도급)[^.\n]{0,20}(?:금지|위반)|assign\w*\s+without|without\s+\w+\s+consent", term, _I) \
+            or any(re.search(rf"제\s*{a}\s*조", term) for a in arts)
+        fixed = any(re.search(r"해지", _s((i.get("rewrite") or {}).get("replacement_text")))
+                    and re.search(r"양도|전전대|재위탁|하도급|제\s*(?:" + "|".join(arts or {"0"}) + r")\s*조",
+                                  _s((i.get("rewrite") or {}).get("replacement_text"))) for i in out.get("issues") or [])
+        if not covered and not fixed:
+            gaps.append({"key": "BAN-TERM", "label": "상대방의 무단 양도·전전대·재위탁 금지 위반이 해지 사유에 없음",
+                         "ask": "상대방이 금지 조항(무단 양도·전전대·재위탁 등)을 위반하면 우리가 서면 통지로 즉시 해지할 수 있게 "
+                                "해지 사유 조에 호를 더하라(기존 호 번호는 바꾸지 말고 마지막 호 뒤에)."})
+    for sent in _sentences_with(_ADVANCE, text):
+        if ours and any(n in sent for n in ours) and not _DEADLINE.search(sent):
+            hid = _touched(out, sent)
+            if hid:
+                handled.append(hid)
+                continue
+            gaps.append({"key": "REPAY", "label": "우리가 대신 낸 비용의 상환 기한이 없음",
+                         "ask": "우리가 대신 낸 비용을 청구하면 상대방이 청구일부터 [7]일 이내에 지급하고, 늦으면 지연이자 조항을 "
+                                "적용하게 하는 문구로 그 문장을 고쳐라."})
+            break
+    return gaps
+
+
+_VERB_FIX = re.compile(r"정정|바로잡|고친다|고치고|고쳐|수정한다|수정하고|바꾼다|바꾸고|삭제한다|삭제하고|신설한다|신설하고|넣는다")
+
+
+def _article_at(text: str, target: str) -> str:
+    """원문에서 그 문장이 들어 있는 조 번호."""
+    k = _s(target).strip()[:40]
+    pos = text.find(k) if k else -1
+    if pos < 0:
+        return ""
+    heads = list(re.finditer(r"(?m)^\s*제\s*(\d+)\s*조", text[:pos]))
+    return heads[-1].group(1) if heads else ""
+
+
+def promised_edit_gaps(out: dict[str, Any], text: str) -> list[dict[str, str]]:
+    """쟁점이 "제14조 ②의 인용을 제15조로 정정한다" 처럼 고친다고 한 조에 수정 문구가 하나도 없으면(2026-12-18 실측) 문구를 받는다."""
+    fixed = {_article_at(text, _s((i.get("rewrite") or {}).get("target_text"))) for i in out.get("issues") or []
+             if _s((i.get("rewrite") or {}).get("replacement_text")).strip()}
+    fixed |= {m.group(1) for i in out.get("issues") or [] if _s((i.get("rewrite") or {}).get("replacement_text")).strip()
+              and not _s((i.get("rewrite") or {}).get("target_text")).strip()
+              for m in [re.search(r"제\s*(\d+)\s*조", _s((i.get("rewrite") or {}).get("location")))] if m}
+    gaps: list[dict[str, str]] = []
+    for it in out.get("issues") or []:
+        if _s(it.get("risk")) == "LOW" or _s(it.get("action_type")) not in ("필수수정", "권장수정"):
+            continue
+        main = re.split(r"실익\s*[:：]|우리\s*영향\s*[:：]", _s(it.get("action")))[0]
+        promised = set()
+        for sent in re.split(r"(?<=[.다])\s+", main):
+            if _VERB_FIX.search(sent):
+                promised |= set(re.findall(r"제\s*(\d+)\s*조", sent))
+        missing = sorted(a for a in promised - fixed if a and re.search(rf"(?m)^\s*제\s*{a}\s*조", text))
+        if missing:
+            gaps.append({"key": f"PR{len(gaps) + 1:02d}",
+                         "label": f"쟁점 {_s(it.get('id'))} 이 고친다고 한 {', '.join('제' + a + '조' for a in missing)} 에 수정 문구가 없음",
+                         "ask": f"쟁점 {_s(it.get('id'))}({_s(it.get('title'))[:40]})의 조치대로 "
+                                f"{', '.join('제' + a + '조' for a in missing)} 의 해당 문장을 고치는 문구를 써라."})
+    return gaps
 
 
 # ── 우선순위 ─────────────────────────────────────────────────────────────────────
