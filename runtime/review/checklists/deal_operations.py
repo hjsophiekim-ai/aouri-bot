@@ -126,6 +126,7 @@ def operations_gaps(out: dict[str, Any], contract_text: str) -> list[dict[str, s
     frame: list[str] = []
     gaps += structure_gaps(out, frame)
     gaps += linked_and_promise_gaps(out, text, frame)
+    gaps += agency_gaps(out, text, frame)
     if frame:
         out["frame_handled"] = sorted(set(frame))
     gaps += promised_edit_gaps(out, text)
@@ -405,6 +406,68 @@ def linked_and_promise_gaps(out: dict[str, Any], text: str, handled: list[str]) 
     return gaps
 
 
+# ── 대행·중개 구조 — 우리가 돈을 내는 상대방과 실제 이행자가 다르다 ─────────────────────────────────────
+#: 상대방이 제3자(아티스트·출연자·제작사·하수급인 등)와 맺는 하위 계약을 이 계약이 정의하거나 예정한다
+_DOWNSTREAM_DEF = re.compile(r"“[^”]{1,20}계약”\s*(?:이란|이라\s*함은|은|이라\s*한다)[^.\n]{0,160}(?:체결|맺)", _I)
+_PERFORMER = re.compile(r"아티스트|출연자|출연진|모델|인플루언서|크리에이터|가수|배우|연예인|실연자|소속사|매니지먼트|에이전시|"
+                        r"talent|artist|influencer|performer", _I)
+_ADVANCE_PAY = re.compile(r"선금|선급금|착수금|계약금|advance\s+payment|upfront|down\s*payment", _I)
+
+
+def _repl_has(out: dict[str, Any], *rxs: str) -> str:
+    """수정 문구 하나에 모든 표현이 함께 든 쟁점 id."""
+    for it in out.get("issues") or []:
+        r = _s((it.get("rewrite") or {}).get("replacement_text"))
+        if r.strip() and all(re.search(x, r, _I) for x in rxs):
+            return _s(it.get("id")) or "?"
+    return ""
+
+
+def is_agency_structure(text: str) -> bool:
+    """우리가 돈을 내는 상대방이 직접 이행하지 않고 제3자(아티스트 등)에게 이행시키는 구조 — 하위 계약 정의가 있거나
+    이행자 낱말이 본문에 여러 번 나온다."""
+    t = _s(text)
+    return bool(_DOWNSTREAM_DEF.search(t)) or len(_PERFORMER.findall(t)) >= 5
+
+
+def agency_gaps(out: dict[str, Any], text: str, handled: list[str]) -> list[dict[str, str]]:
+    """대행 구조에서 사내변호사가 반드시 두는 장치(2026-12-18 실측: 마케팅 대행사를 통한 아티스트 협업 계약 — 법무팀은 이행자 직접
+    확약서·선금 선행조건·하위 대가 직접 지급을 넣었고 엔진은 놓치거나 한 문장으로 끝냈다). 엔진 문구에 없을 때만 다시 맡긴다."""
+    if not is_agency_structure(text) or not we_pay(out, text):
+        return []
+    gaps: list[dict[str, str]] = []
+
+    def need(key: str, label: str, ask: str, *rxs: str) -> None:
+        hid = _repl_has(out, *rxs)
+        if hid:
+            handled.append(hid)
+        else:
+            gaps.append({"key": key, "label": label, "ask": ask})
+
+    need("AG-UNDERTAKE", "대행 구조 — 실제 이행자가 우리에게 직접 의무를 지는 장치(확약서)가 없음",
+         "실제 이행자(구성원 전원)와 그 소속사가 우리에게 직접 의무를 지는 확약서를 계약서 끝에 '[별지] … 확약서' 서식 전문으로 "
+         "신설하고(rewrite 하나: target_text 는 빈 문자열, location 은 '계약서 끝(서명란 뒤) [별지] 신설', replacement_text 는 "
+         "'[별지] … 확약서' 제목·수신·확약 문장·번호 항목·날짜·서명란까지 서식 전문), 본문에는 상대방이 하위 계약 체결과 동시에 그 확약서를 제출할 의무와, 이행자가 확약서에 따라 우리에게 직접 의무를 "
+         "지되 상대방의 의무·책임은 줄지 않는다는 문장을 둔다. 확약서에는 이용 동의(이 계약의 이용 범위), 핵심 이행 의무, 진술·보장"
+         "(권한, 전속계약 등 지위의 존속 기간, 진행 중인 분쟁·수사 없음, 제3자 계약과 저촉 없음), 경쟁 제한, 사유 발생 시 통지, "
+         "상대방과의 정산 분쟁을 이유로 이행·이용을 제한하지 않음, 비밀유지, 위반 시 상대방과 연대 배상, 관할을 넣는다. "
+         "결론·outside_actions 에는 가능하면 이행자(또는 소속사)와 직접 계약하는 방안을 먼저 제안한다고 적는다. "
+         "위약벌은 넣지 않는다.",
+         r"확약", r"^\s*\[?\s*별\s*지")   # 본문의 "별지 서식에 따라" 만으로는 서식이 생기지 않는다 — 별지 전문이 있어야 한다
+    if _ADVANCE_PAY.search(text):
+        need("AG-PRECOND", "대행 구조 — 선금을 이행자 확보 서류 없이 지급함",
+             "선금 지급 조건 칸(또는 문장)을 고쳐, 하위 계약 사본·이행자 확약서·선급금 보증증권을 모두 제출받고 세금계산서를 받은 뒤에 "
+             "지급하게 하라. 사업부가 '선금 전에는 확인할 수 없다' 고 했어도 안전장치를 지급 뒤로 미루지 말고, 서류를 낼 확정 기한"
+             "([ ]년 [ ]월 [ ]일)과 그때까지 못 내면 우리가 해지하고 받은 돈 전액을 돌려받는 문장을 함께 둔다.",
+             r"선금|선급금|착수금|계약금|지급", r"사본|확약|보증", r"제출(?:받|한\s*뒤|한\s*후|하여야|한\s*때)|모두\s*제출")
+    need("AG-PAYDOWN", "대행 구조 — 상대방이 이행자에게 대가를 안 주면 이행·이용이 막힐 수 있음",
+         "상대방이 하위 계약에 따른 대가를 기한 안에 지급하고 우리가 요청하면 증빙을 내게 하고, 미지급으로 이행자 측이 이행·이용을 "
+         "제한하거나 제한할 우려가 있으면 우리가 그 대가를 이행자 측에 직접 지급하고 그 금액을 미지급 대금에서 공제하거나 상대방에게 "
+         "청구할 수 있게 하는 항을 계약금액(또는 대금 지급) 조에 신설하라.",
+         r"직접\s*지급", r"공제|청구")
+    return gaps
+
+
 _VERB_FIX = re.compile(r"정정|바로잡|고친다|고치고|고쳐|수정한다|수정하고|바꾼다|바꾸고|삭제한다|삭제하고|신설한다|신설하고|넣는다")
 
 
@@ -504,6 +567,20 @@ def prioritize(out: dict[str, Any], affiliate: bool = False) -> dict[str, Any]:
     # (2026-12-18 실측: 계열사 전대차 15건). 한 답이 4건 이상을 가리키면 포괄 답으로 보고 보호하지 않는다.
     requested = {_s(i) for a in out.get("answers") or [] if isinstance(a, dict) and len(a.get("issue_ids") or []) <= 3
                  for i in a.get("issue_ids") or []}
+    # 조를 콕 집은 요청("아티스트 계약 구조(제7조·제12조)")은 건수와 관계없이 그 조의 쟁점을 남긴다(2026-12-18 실측: 답이 5건을
+    # 가리켜 포괄 답으로 보는 바람에 사업부가 요청한 제12조 품위 유지 쟁점이 '기타 정리(낮음)' 로 접힘)
+    by_id = {_s(it.get("id")): it for it in issues}
+    for a in out.get("answers") or []:
+        if not isinstance(a, dict):
+            continue
+        arts = set(re.findall(r"제\s*(\d+)\s*조", _s(a.get("question"))))
+        if not arts:
+            continue
+        for i in a.get("issue_ids") or []:
+            it = by_id.get(_s(i)) or {}
+            where = " ".join(_s(x) for x in (it.get("clause_path"), (it.get("rewrite") or {}).get("location")))
+            if set(re.findall(r"제\s*(\d+)\s*조", where)) & arts:
+                requested.add(_s(i))
     requested |= {_base(i) for i in requested}
     # 엔진이 스스로 넣은 운영 장치(납기 확정·지체상금 등) — 보완 호출 대신 이것으로 다뤘으니 같은 대접으로 남긴다
     requested |= {_s(i) for i in out.get("ops_handled") or []}
@@ -527,6 +604,17 @@ def prioritize(out: dict[str, Any], affiliate: bool = False) -> dict[str, Any]:
         for it in groups[g]:
             it["risk"] = "LOW"
             demoted.append(_s(it.get("id")))
+    # 남는 본문 수정이 "별지 서식" 을 가리키면 그 별지 전문도 함께 남긴다 — 낮음으로 내리면 신설 서식이 변경추적본에 들어가지 않아
+    # 본문이 없는 별지를 가리키게 된다(2026-12-18 실측: 확약서 별지가 분량 제한에 걸려 빠짐)
+    kept_txt = " ".join(_s((it.get("rewrite") or {}).get("replacement_text")) for it in issues
+                        if _s(it.get("risk")) in ("HIGH", "MEDIUM") and not re.match(r"\s*\[?\s*별\s*지", _s((it.get("rewrite") or {}).get("replacement_text"))))
+    if re.search(r"별\s*지", kept_txt):
+        for it in issues:
+            if re.match(r"\s*\[?\s*별\s*지", _s((it.get("rewrite") or {}).get("replacement_text"))) and _s(it.get("risk")) == "LOW":
+                it["risk"] = "MEDIUM"
+                orig_low.discard(id(it))
+                if _s(it.get("id")) in demoted:
+                    demoted.remove(_s(it.get("id")))
     # 엔진이 처음부터 정리 수준으로 본 항목은 몇 건만 — 실익이 작은 수정을 상대방에게 줄줄이 보내지 않는다
     minor = [it for it in issues if id(it) in orig_low and _s(it.get("action_type")) in ("필수수정", "권장수정")
              and not _always(_s(it.get("id")), requested, _s(it.get("title")))]

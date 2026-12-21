@@ -336,7 +336,6 @@ def review(*, contract_text: str, entity: str, review_focus: str, answers: dict[
 
     out = mask_rrn(out, contract_text)
     out = dedupe_rewrites(out)
-    out = renumber_inserts(out)
     out, direction_dropped = drop_unfounded(out, contract_text)
     fixed_issues = []
     for it in out.get("issues") or []:
@@ -354,6 +353,9 @@ def review(*, contract_text: str, entity: str, review_focus: str, answers: dict[
     from runtime.review.checklists.deal_operations import is_affiliate_deal
 
     out = prioritize(out, affiliate=is_affiliate_deal(review_focus or "", *[str(v) for v in (answers or {}).values()]))
+    # 신설 항 번호는 우선순위 정리 뒤에 — 기타 정리(LOW)로 내려가 변경추적본에 들어가지 않는 신설 항의 번호를 잡아 두면 번호가
+    # 비었다(2026-12-18 실측: 제13조 ③·④ 가 정리로 내려가고 ⑤ 만 들어감)
+    out = renumber_inserts(out, contract_text)
     # 사용자 답변·요청·계약서 메모에 나온 값은 지어낸 숫자가 아니다 — 빈칸으로 바꾸지 않는다
     allowed = "\n".join([review_focus or "", *[str(v) for v in (answers or {}).values()], *notes])
     pr = P.to_review(out, contract_text=contract_text, allowed_text=allowed)

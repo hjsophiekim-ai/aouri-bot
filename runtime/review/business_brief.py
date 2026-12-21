@@ -322,6 +322,9 @@ def undecided_terms(new_text: str, *, contract_text: str, answers_text: str) -> 
             window = window.split(" ", 1)[1]
         # 따옴표 조각이 남으면 '광고주”는 [ ]영업일' 처럼 깨진 문장으로 보인다(2026-12-09) — 따옴표는 모두 뗀다
         ctx = re.sub(r"[\"“”'‘’]", "", re.split(r"[,.]\s*", window)[-1]).strip()
+        if ctx.count("(") > ctx.count(")"):
+            # "반환 보증보험증권(보증금액 [ ]" 처럼 괄호가 열린 채 잘리지 않게 — 괄호 안 이름만(2026-12-18)
+            ctx = ctx.rsplit("(", 1)[1].strip()
         nxt = t[m.end():m.end() + 16]
         unit = nxt[:1] if re.match(r"[원일월년%회건주]", nxt[:1]) else ""
         if not unit:
@@ -1598,7 +1601,9 @@ def _on_topic(text: str, title: str) -> str:
     best = max(range(len(sents)), key=lambda i: (score[i], -i))
     if score[best] == score[0]:
         return text
-    return " ".join(sents[best:] + sents[:best])
+    # _sentences 는 "…다." 의 마침표를 떼고 나눈다 — 다시 이을 때 붙이지 않으면 다음 _two 가 전체를 한 문장으로 읽어
+    # 마침표 없이 이어진 긴 문장이 나갔다(2026-12-18 실측: "통제하지 못한다 가구·침구 …")
+    return " ".join(_end(x) for x in sents[best:] + sents[:best])
 
 
 def _two(text: str, n: int = 2) -> str:

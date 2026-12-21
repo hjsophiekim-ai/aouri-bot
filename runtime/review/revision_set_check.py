@@ -151,6 +151,19 @@ def _against_us(target: str, ours: list[str] | None, theirs: list[str] | None) -
                         and _party_then(t, _label_set(ours), re.compile(r"배상|책임"))))
 
 
+def _strengthens(cr: dict[str, Any], target: str, repl: str, theirs: list[str] | None) -> bool:
+    """엔진이 '우리 영향: 강화' 로 적었고 상대방이 주어인 의무 문장이 줄지 않은 전면 개정 — 우리 의무("일룸이 직접 계약")를 상대방
+    책임("다라가 허락을 받아 제출")으로 옮기는 교체는 기존 문언을 대부분 지워도 보호가 준 것이 아니다(2026-12-18 실측: 제9조 ③)."""
+    if not str(cr.get("our_effect") or "").strip().startswith("강화"):   # "강화." 처럼 마침표가 붙어 온다
+        return False
+    names = [re.sub(r"\s*[(（].*$", "", n).strip(" “”\"'‘’") for n in theirs or [] if n]
+    names = [n for n in names if len(n) >= 2]
+    if not names:
+        return False
+    rx = re.compile("|".join(rf"{re.escape(n)}[”\"'’]?\s*(?:은|는|이|가)(?![가-힣])" for n in names))
+    return len(rx.findall(repl)) >= max(1, len(rx.findall(target)))
+
+
 def _nothing_for_us(target: str, ours: list[str] | None, theirs: list[str] | None) -> bool:
     """원문 문장들에 우리 권리 절(우리가 주어 + '할 수 있')도, 상대방 의무 절(상대방이 주어 + 긍정 의무)도 없는가."""
     from runtime.review.direction_gate import RX_OBLIGED, RX_RIGHT, _actor, _subject_rx, sentences
@@ -410,6 +423,8 @@ def check_revision_set(
 
     def _is_fallback(loc: str) -> bool:
         loc = str(loc or "")
+        if re.search(r"별\s*지", loc):
+            return False   # 별지 서식은 서명란 뒤에 붙인다 — 새 조 번호로 바꾸지 않는다(2026-12-18)
         if not loc or "위치 확인" in loc or "말미" in loc or "계약 전반" in loc or "신설 조항 추가" in loc:
             return True
         m = _RX_NEW_ART_AFTER.match(loc)
@@ -523,7 +538,8 @@ def check_revision_set(
             _hold(cr, ri, "교체하면 기존 보호 문구(" + "·".join(lost[:5]) + ")가 사라짐 — 보호 축소 여부를 담당자가 확인해야 함", report)
         elif len(_norm(target)) >= 40 and kept_ratio < 0.35 and not _against_us(target, ours, theirs) \
                 and not _nothing_for_us(target, ours, theirs) \
-                and not _renewal_rewrite(target, repl):
+                and not _renewal_rewrite(target, repl) \
+                and not _strengthens(cr, target, repl, theirs):
             # 보호 낱말 목록에 없는 권리 문언(예: 마케팅 라이선스의 범위·재편집 권한)도 통째로 지워질 수 있다 —
             # 실측(2026-10-21): 이용 범위 한 줄을 보완하려던 문안이 라이선스 호 전체를 대체했다.
             _hold(cr, ri, "교체 문구가 기존 문언 대부분을 지움 — 기존 문언을 두고 보완 문장으로 넣을지 담당자가 확인해야 함", report)
@@ -545,22 +561,39 @@ def check_revision_set(
                   "두 수정안을 합칠지 담당자가 확인해야 함", report)
 
     # 4. 반영 후 참조 — 신설 조·항을 포함한 실재 구조로 본다
+    def _home(cr: dict[str, Any], ri: dict[str, Any]) -> str:
+        if ri.get("new_paragraph"):
+            return str(ri["new_paragraph"]).split("-")[0]
+        if ri.get("new_article"):
+            return ""
+        h = str(cr.get("article_number") or "")
+        if not h:
+            # 조 번호가 비어 있는 결과(사내변호사 엔진 등)는 위치 표기("제12조 제1항 뒤 신설 항")에서 조를 읽는다 —
+            # 없으면 기존 조 안의 "제1항" 까지 '참조 불명확' 으로 보류돼 전달본이 막혔다(2026-12-04 실측).
+            m_home = re.search(r"제\s*(\d+)\s*조", str(ri.get("edit_location") or cr.get("display_path") or ""))
+            h = m_home.group(1) if m_home and m_home.group(1) in articles else ""
+        return h
+
+    def _marks(repl: str) -> set[int]:
+        return {"①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳".index(x) + 1 for x in re.findall(r"(?:^|[\s.])([①-⑳])\s", repl)}
+
+    # 다른 수정이 같은 조에 새로 넣는 항도 반영 후 실재한다(2026-12-18 실측: 제6조 ③ 보증증권 신설을 선금 칸 수정이 "제3항" 으로
+    # 가리켰는데 '없는 항 참조' 로 보류됨 — 위치가 "제6조 ② 뒤에 ③ 신설" 처럼 원문자로 적혀 new_paragraph 가 비어 있었다)
+    added: dict[str, set[int]] = {}
+    for cr, ri in edits:
+        if ri.get("held") or not _is_new(ri):
+            continue
+        h = _home(cr, ri)
+        if h:
+            added.setdefault(h, set()).update(_marks(str(ri.get("replacement_text") or ri.get("final_clause_text") or "")))
+            if ri.get("new_paragraph") and str(ri["new_paragraph"]).split("-")[-1].isdigit():
+                added[h].add(int(str(ri["new_paragraph"]).split("-")[-1]))
     for cr, ri in edits:
         repl = str(ri.get("replacement_text") or ri.get("final_clause_text") or "")
-        home = ""
-        if ri.get("new_paragraph"):
-            home = str(ri["new_paragraph"]).split("-")[0]
-        elif not ri.get("new_article"):
-            home = str(cr.get("article_number") or "")
-            if not home:
-                # 조 번호가 비어 있는 결과(사내변호사 엔진 등)는 위치 표기("제12조 제1항 뒤 신설 항")에서 조를 읽는다 —
-                # 없으면 기존 조 안의 "제1항" 까지 '참조 불명확' 으로 보류돼 전달본이 막혔다(2026-12-04 실측).
-                m_home = re.search(r"제\s*(\d+)\s*조", str(ri.get("edit_location") or cr.get("display_path") or ""))
-                home = m_home.group(1) if m_home and m_home.group(1) in articles else ""
+        home = _home(cr, ri)
         errors: list[str] = []
         # 같은 수정 문구가 새로 넣는 항(⑧·⑨ …)은 반영 후 실재하는 항이다(2026-12-16: "⑧ … ⑨ 제1항과 제8항에도 불구하고")
-        own_marks = {"①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳".index(x) + 1
-                     for x in re.findall(r"(?:^|[\s.])([①-⑳])\s", repl)}
+        own_marks = _marks(repl) | added.get(home, set())
         # 다른 문서의 번호("과업지시서 제15항", "별첨 2 제3항")는 이 계약 조의 항이 아니다
         repl_chk = re.sub(r"(과업\s*지시서|과업지시서|별첨\s*\d*|별지\s*\d*|부속서\s*\d*|견적서|일정표)\s*"
                           r"제\s*\d+\s*(?:항|호)(?:\s*(?:내지|및|·|ㆍ|,|와|과|또는|부터|~)\s*제\s*\d+\s*(?:항|호))*",
@@ -574,7 +607,8 @@ def check_revision_set(
             a_ = m.group(1)
             for p_ in re.findall(r"제\s*(\d+)\s*항", m.group(2)):
                 if a_ in articles and a_ not in created and _paragraphs_of(clause_index, a_) \
-                        and p_ not in _paragraphs_of(clause_index, a_) and not (a_ == home and int(p_) in own_marks):
+                        and p_ not in _paragraphs_of(clause_index, a_) and not (a_ == home and int(p_) in own_marks) \
+                        and int(p_) not in added.get(a_, set()):
                     errors.append(f"없는 항 참조: 제{a_}조 제{p_}항")
         repl_chk = chain.sub(lambda m: m.group(0)[:len(m.group(0)) - len(m.group(2))], repl_chk)
         for m in _RX_ART_PARA.finditer(repl_chk):
@@ -587,7 +621,7 @@ def check_revision_set(
                 errors.append(f"없는 조 참조: 제{a}조")
             elif _paragraphs_of(clause_index, a) and p not in _paragraphs_of(clause_index, a) \
                     and f"{a}-{p}" not in {str(x.get('new_paragraph')) for _, x in edits} \
-                    and not (a == home and int(p) in own_marks):
+                    and not (a == home and int(p) in own_marks) and int(p) not in added.get(a, set()):
                 errors.append(f"없는 항 참조: 제{a}조 제{p}항")
         for m in _RX_ART.finditer(repl_chk):
             if _statute_ref(repl, m.start()):
@@ -596,6 +630,9 @@ def check_revision_set(
             if a not in articles and a not in created:
                 errors.append(f"없는 조 참조: 제{a}조")
         stripped = _RX_ART_PARA.sub("", repl_chk)
+        if re.search(r"별\s*지", str(ri.get("edit_location") or "")) or re.match(r"\s*\[?\s*별\s*지", repl):
+            # 별지 서식(확약서 등) 안의 "제4항" 은 그 서식의 항목 번호다(2026-12-18)
+            stripped = ""
         for m in _RX_BARE_PARA.finditer(stripped):
             p = m.group(1)
             if not home:

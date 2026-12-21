@@ -458,6 +458,31 @@ _RX_CLOSING = re.compile(
     r"\[?\s*별\s*첨\s*\d*\s*\]?\s*[^.。]{0,40}$|\[?\s*별\s*(?:지|표)\s*\d)", re.I)
 
 
+def _is_annex(loc: str, text: str) -> bool:
+    """계약서 끝에 붙이는 별지 서식인가 — 위치가 "별지" 를 말하거나 문구가 "[별지]" 제목으로 시작한다."""
+    return bool(re.search(r"별\s*지", str(loc or "")) or re.match(r"\s*\[?\s*별\s*지\s*\d*\s*\]", str(text or "")))
+
+
+def _annex_lines(text: str) -> list[str]:
+    """별지 서식을 단락으로 — 제목, 머리 문장, 번호 항목(1. 2. …), 날짜·서명 줄. 한 줄로 온 서식(공백 정리 뒤)도 나눈다(2026-12-18)."""
+    t = str(text or "").strip()
+    if t.count("\n") >= 2:
+        return [ln.strip() for ln in t.split("\n") if ln.strip()]
+    out: list[str] = []
+    m = (re.match(r"(\[?\s*별\s*지\s*\d*\s*\]\s*[^.\n]{0,40}?(?:확약서|서식|동의서|확인서|약정서))\s*[.:]?\s+", t)
+         or re.match(r"(\[?\s*별\s*지\s*\d*\s*\][^.\n]{0,40})[.:]\s+", t))
+    if m:
+        out.append(m.group(1).strip())
+        t = t[m.end():]
+    t = re.sub(r"\s+(?=\d{1,2}\.\s)", "\n", t)                                  # 번호 항목
+    # 날짜 줄은 빈칸 날짜("2027년 [ ]월 [ ]일", "20[ ]년 [ ]월")만 — 본문 속 "2027년 5월 20일 공연" 은 끊지 않는다
+    t = re.sub(r"\s+(?=(?:\d{4}|\d{2}\s*\[\s*\]|\[\s*\])\s*년\s*\[\s*\]\s*월)", "\n", t)
+    t = re.sub(r"(?<=\))\s+(?=소속사|대표|확약인|아티스트\s*\[)", "\n", t)            # 서명 줄
+    t = re.sub(r"(?<=일)\s+(?=아티스트|소속사|확약인|대표)", "\n", t)
+    out += [ln.strip() for ln in t.split("\n") if ln.strip()]
+    return out
+
+
 def _is_closing(text: str) -> bool:
     return bool(_RX_CLOSING.match(text or ""))
 
@@ -467,7 +492,11 @@ def _article_end(paras: list[ET.Element], art_index: dict[str, list[int]], art: 
     host = art_index.get(str(art))
     if not host:
         return None
-    start = next((i for i in host if _is_article_heading(_para_text(paras[i]))), host[0])
+    heads = [i for i in host if _is_article_heading(_para_text(paras[i]))]
+    # 표 칸의 "제10조"(용역 내역표의 근거 조 칸)도 머리 모양이다 — 제목 "( … )" 이 붙은 머리가 있으면 그것을 조의 시작으로 본다
+    # (2026-12-18 실측: 제10조 ④ 신설이 앞쪽 내역표 칸 뒤에 들어감)
+    titled = [i for i in heads if re.match(r"^\s*제\s*\d+\s*조(?:\s*의\s*\d+)?\s*[(\[【<]", _para_text(paras[i]))]
+    start = (titled or heads or host)[0]
     # 다음 조의 시작은 조 제목 단락으로만 본다 — 본문 속 "제9조 제3항에 따라" 같은 인용(방금 넣은 신설 항 포함)을
     # 다음 조로 보면 그 앞에서 조가 끝나, 뒤에 넣을 항이 앞서 넣은 항보다 먼저 들어간다(2026-10-21).
     # 맺음말·날짜·서명란·별첨도 조의 끝이다 — 마지막 조 뒤에 새 조를 넣을 때 서명란 뒤로 가지 않게(2026-12-09)
@@ -969,7 +998,12 @@ def build_redline_docx(
              or bool(cr.get("is_cross_border_check"))
              # 사내변호사 엔진의 낮음 수정은 원문 그대로의 바꿀 문장으로 자리가 정해져 있고 전달본에 "반영" 으로 적힌다 —
              # 빠뜨리면 주민등록번호·관할 정리가 약속만 되고 수정본에 없었다(2026-12-18 실측)
-             or (bool(cr.get("is_prototype")) and str((cr.get("redline_instruction") or {}).get("target_text") or "").strip() != ""))
+             or (bool(cr.get("is_prototype")) and str((cr.get("redline_instruction") or {}).get("target_text") or "").strip() != "")
+             # 분량 제한으로 낮음에 접힌 신설 항·별지도 전달본에 "변경추적본에 반영" 으로 적힌다 — 위치가 조·항 번호나 별지로 정해진 것만
+             # 넣는다(2026-12-18 실측: 검수 불합격 처리·협력업체 권리 신설이 반영된다고 적혔는데 수정본에 없었다)
+             or (bool(cr.get("is_prototype")) and _is_insert(cr)
+                 and bool(re.search(r"제\s*\d+\s*조[^\n]*?(?:[①-⑳]|제\s*\d+\s*항)[^\n]*?신설|별\s*지",
+                                    str((cr.get("redline_instruction") or {}).get("edit_location") or "")))))
     ]
 
     # 항 신설은 교체를 마친 뒤 항 번호 순으로 넣는다 — 같은 조 끝에 차례로 붙이므로 처리 순서가 곧 항 순서다
@@ -978,8 +1012,15 @@ def build_redline_docx(
         ri = cr.get("redline_instruction") if isinstance(cr.get("redline_instruction"), dict) else {}
         if str(ri.get("edit_type") or "") not in ("insert_after", "new_clause"):
             return (0, 0, 0)
-        m = re.search(r"제\s*(\d+)\s*조[^\n]*?제\s*(\d+)\s*(?:항|조)\s*신설", str(ri.get("edit_location") or ""))
-        return (1, int(m.group(1)), int(m.group(2))) if m else (1, 9999, 0)
+        loc = str(ri.get("edit_location") or "")
+        m = re.search(r"제\s*(\d+)\s*조[^\n]*?제\s*(\d+)\s*(?:항|조)\s*신설", loc)
+        if m:
+            return (1, int(m.group(1)), int(m.group(2)))
+        # "제11조 ④ 뒤에 ⑤ 신설" — 새로 여는 원문자 번호 순
+        m = re.search(r"제\s*(\d+)\s*조[^\n]*?뒤에\s*([①-⑳])", loc) or re.search(r"제\s*(\d+)\s*조\s*([①-⑳])[^\n]*?신설", loc)
+        if m:
+            return (1, int(m.group(1)), 100 + ord(m.group(2)) - ord("①") + 1)
+        return (1, 9999, 0)
 
     applicable.sort(key=_insert_order)
 
@@ -1117,6 +1158,12 @@ def build_redline_docx(
             _end = _article_end(_all, _idx, _host) if _host else None
             if _anchor_p is not None:
                 _end = _all.index(_anchor_p)   # 기준 항 바로 뒤(표 셀이면 같은 셀 안)
+            _annex_after = None
+            if _is_annex(_loc, _final):
+                # 별지 서식(이행자 확약서 등)은 서명란(표 포함) 뒤 문서 끝에 붙인다 — 조 뒤에 넣으면 본문 조항으로 읽힌다(2026-12-18)
+                _tops = [c for c in list(body) if c.tag != f"{W}sectPr"]
+                _annex_after = _tops[-1] if _tops else None
+                _end = _end if _end is not None else (len(_all) - 1 if _all else None)
             if _end is None and _idx:
                 _last = max(_idx, key=lambda k: _idx[k][0])
                 _end = _article_end(_all, _idx, _last)
@@ -1131,9 +1178,10 @@ def build_redline_docx(
                 while (_end + 1 < len(_all) and id(_all[_end + 1]) in _inserted_paras
                        and (_my_sub == 0 or _inserted_paras[id(_all[_end + 1])] <= _my_sub)):
                     _end += 1
-            _after = _all[_end]
-            _base = _after.find(f"{W}pPr")
-            _lines = [ln.strip() for ln in _final.split("\n") if ln.strip()]
+            _after = _annex_after if _annex_after is not None else _all[_end]
+            _base = _after.find(f"{W}pPr") if _after.tag == f"{W}p" else None
+            _lines = _annex_lines(_final) if _annex_after is not None else \
+                [ln.strip() for ln in _final.split("\n") if ln.strip()]
             _m_new = re.search(r"제\s*(\d+)\s*조(?:\s*의\s*\d+)?\s*신설", _loc)
             # 영문 항 신설("Article 13.4 신설") — 새 단락이 번호로 시작해야 계약서 안에서 항으로 읽힌다.
             _m_en_new = re.search(r"(?:Article|Section|Clause)\s+(\d+\.\d+)\s*신설", _loc, re.I)

@@ -132,32 +132,61 @@ def supersede(out: dict[str, Any], extra: dict[str, Any], flagged: set[str]) -> 
 _CIRC = "①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳"
 
 
-def renumber_inserts(out: dict[str, Any]) -> dict[str, Any]:
-    """같은 조에 항을 새로 넣는 수정 둘이 같은 번호(⑧ 두 번)를 쓰면 재검사에서 둘 다 보류된다(2026-12-18 실측: 광고 계약 제5조).
-    뒤에 오는 신설 항 번호를 하나씩 올린다(위치 문구도 함께)."""
+_RX_INSERT_WORD = re.compile(r"신설|추가|신규|삽입|덧붙|새\s*항|뒤에\s*(?:[①-⑳]|제\s*\d+\s*항)")
+
+
+def _lead_marks(repl: str) -> list[str]:
+    """새 항 문구가 여는 항 번호들 — 줄 첫머리(또는 문구 첫머리)의 원문자."""
+    return [m.group(1) for m in re.finditer(r"(?:^|\n)\s*([①-⑳])", repl)]
+
+
+def renumber_inserts(out: dict[str, Any], contract_text: str = "") -> dict[str, Any]:
+    """같은 조에 항을 새로 넣는 수정 둘이 같은 번호(⑧ 두 번)를 쓰면 재검사에서 둘 다 보류된다(2026-12-18 실측: 광고 계약 제5조,
+    콘텐츠 계약 제13조 — 한쪽 위치가 "② 뒤에 ③·④ 추가" 로 '신설' 이란 말이 없어 놓쳤다). 원문에 이미 있는 항과 앞선 신설 항을
+    피해 뒤에 오는 신설 항 번호를 올리고, 위치를 "제N조 ⓧ 뒤에 ⓨ 신설" 로 다시 쓴다(위치 칸의 작업 설명도 걷어 낸다)."""
+    existing: dict[str, set[str]] = {}
+    if contract_text:
+        from runtime.review.checklists.provider_exposure import paragraphs
+
+        for p in paragraphs(contract_text):
+            if p.get("mark"):
+                existing.setdefault(str(p["article"]), set()).add(p["mark"])
     used: dict[str, set[str]] = {}
-    issues = []
-    for it in out.get("issues") or []:
-        it = dict(it)
+    src = [dict(it) for it in out.get("issues") or []]
+    # 낮음으로 내려간 신설 항도 변경추적본에 들어간다 — 번호는 높음·중간이 먼저 갖고 낮음은 그 뒤 번호를 받는다
+    order = sorted(range(len(src)), key=lambda i: _s(src[i].get("risk")) == "LOW")
+    done: dict[int, dict[str, Any]] = {}
+    for idx in order:
+        it = src[idx]
         rw = dict(it.get("rewrite") or {})
         repl, loc = _s(rw.get("replacement_text")), _s(rw.get("location"))
         m_art = re.search(r"제\s*(\d+)\s*조", loc)
-        m_no = re.match(r"\s*([①-⑳])", repl)
-        if not _s(rw.get("target_text")).strip() and m_art and m_no and "신설" in loc:
-            art, no = m_art.group(1), m_no.group(1)
-            taken = used.setdefault(art, set())
-            if no in taken:
-                k = _CIRC.index(no)
-                while k < len(_CIRC) - 1 and _CIRC[k] in taken:
-                    k += 1
-                new = _CIRC[k]
-                rw["replacement_text"] = repl.replace(no, new, 1)
-                rw["location"] = loc.replace(no, new)
-                it["rewrite"] = rw
-                no = new
-            taken.add(no)
-        issues.append(it)
-    return {**out, "issues": issues}
+        marks = _lead_marks(repl)
+        if _s(rw.get("target_text")).strip() or not m_art or not marks or not _RX_INSERT_WORD.search(loc):
+            done[idx] = it
+            continue
+        art = m_art.group(1)
+        taken = used.setdefault(art, set())
+        have = existing.get(art, set())
+        if any(x in taken or x in have for x in marks):
+            # 원문 마지막 항·앞선 신설 항 다음 번호부터 차례로
+            last = max([_CIRC.index(x) for x in taken | have] or [-1])
+            new = [_CIRC[min(last + 1 + i, len(_CIRC) - 1)] for i in range(len(marks))]
+            table = dict(zip(marks, new))
+            repl = re.sub(r"(^|\n)(\s*)([①-⑳])", lambda m: m.group(1) + m.group(2) + table.get(m.group(3), m.group(3)), repl)
+            prev = _CIRC[last] if last >= 0 else ""
+            rw["replacement_text"] = repl
+            rw["location"] = f"제{art}조 {prev} 뒤에 {'·'.join(new)} 신설" if prev else f"제{art}조에 {'·'.join(new)} 신설"
+            it["rewrite"] = rw
+            marks = new
+        elif "(" in loc and re.search(r"번호|변경하지|두되|앞이\s*아니", loc):
+            # "① 뒤에 항 신설 (… 기존 ②의 번호는 변경하지 아니하고, 기존 ② 뒤에 ③으로 신설)" — 작업 설명은 위치 칸에 남기지 않는다
+            prev = _CIRC[_CIRC.index(marks[0]) - 1] if _CIRC.index(marks[0]) > 0 else ""
+            rw["location"] = f"제{art}조 {prev} 뒤에 {'·'.join(marks)} 신설" if prev else loc
+            it["rewrite"] = rw
+        taken.update(marks)
+        done[idx] = it
+    return {**out, "issues": [done[i] for i in range(len(src))]}
 
 
 def drop_noop(out: dict[str, Any]) -> dict[str, Any]:
@@ -192,6 +221,9 @@ def keep_item_number(target: str, repl: str) -> str:
     """원문 호·항 번호를 바꾸지 않는다 — 한 호만 번호를 바꾸면 순서가 꼬인다(①②④③). 수정 문구에 번호가 여럿이면(조 전체를
     다시 쓴 경우) 그대로 둔다."""
     mt, mr = _MARK.match(_s(target)), _MARK.match(_s(repl))
+    if not mt and re.match(r"\s*[①-⑳]\s", _s(repl)):
+        # 바꿀 문장에는 항 번호가 없는데(번호 뒤 본문만 인용) 수정 문구가 번호로 시작하면 "① ① …" 로 두 번 찍힌다(2026-12-18)
+        return re.sub(r"^\s*[①-⑳]\s*", "", _s(repl), count=1)
     if not mt or not mr or _k(mt.group(1)) == _k(mr.group(1)):
         return repl
     if len(re.findall(r"[①-⑳]", repl)) > 1 or len(re.findall(r"(?m)^\s*\d{1,2}\s*[.)]", repl)) > 1:

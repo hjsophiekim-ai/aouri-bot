@@ -280,6 +280,10 @@ INTERNAL_DEMO_CHAT_HTML = """<!doctype html>
               <img src="/static/aouribot.png" alt="아우리봇" />
               <div class="h1">무슨 계약을 검토하고 싶으세요?</div>
               <div class="sub">계약서를 첨부하거나 내용을 입력하면 아우리봇이 먼저 검토 방향을 잡아드릴게요.</div>
+              <div id="restoreBox" style="display:none; margin-top:12px;">
+                <span class="meta" id="restoreText"></span>
+                <button class="btn btnSecondary" id="btnRestoreLast" onclick="restoreLastReview()">이전 검토 결과 다시 열기</button>
+              </div>
             </div>
 
             <div class="form">
@@ -1202,6 +1206,7 @@ INTERNAL_DEMO_CHAT_HTML = """<!doctype html>
             };
             setAnalyzeStage(4, '정리 완료', '완료');
             finishAnalyzeProgress(true);
+            rememberLastReview();
             for (const id of ['btnRetryAnalyze','btnRetryAnalyze2']) {
               const el = document.getElementById(id);
               if (el) el.style.display = 'none';
@@ -2204,6 +2209,52 @@ INTERNAL_DEMO_CHAT_HTML = """<!doctype html>
       document.getElementById('confirmNote').innerText = '초안 생성이 완료되었어요. 상세 보기에서 결과를 확인할 수 있어요.';
       document.getElementById('detailDraft').innerText = JSON.stringify({ suggested: draftSuggest, generated: data }, null, 2);
     }
+
+    // 검토가 끝난 세션을 기억해 둔다 — 화면이 새로 고쳐지거나 서버·앱이 다시 시작돼도(2026-12-21: 검토 직후 앱 자동 업데이트로
+    // 데모 서버가 재시작되어 다운로드 전에 결과가 사라짐) 서버에 저장된 결과로 다시 열어 내려받을 수 있다.
+    const _LAST_KEY = 'aouribot_last_review';
+    function rememberLastReview() {
+      try {
+        if (!ctx.session_id) return;
+        localStorage.setItem(_LAST_KEY, JSON.stringify({ session_id: ctx.session_id, entity: ctx.entity || '', contract_type: ctx.contract_type || '', filename: ctx.filename || '', at: Date.now() }));
+      } catch (_) {}
+    }
+    let _lastDoc = null;
+    async function checkLastReview() {
+      let saved = null;
+      try { saved = JSON.parse(localStorage.getItem(_LAST_KEY) || 'null'); } catch (_) {}
+      if (!saved || !saved.session_id) return;
+      try {
+        const res = await fetch(`/api/question_sessions/${encodeURIComponent(saved.session_id)}`, { cache: 'no-store' });
+        if (!res.ok) return;
+        const doc = await res.json();
+        const rr = doc && doc.review_result;
+        if (!rr || !Array.isArray(rr.clause_results)) return;
+        _lastDoc = { saved, doc };
+        const when = saved.at ? new Date(saved.at).toLocaleString() : '';
+        document.getElementById('restoreText').innerText = `마지막 검토: ${saved.entity || doc.entity || '-'} / ${saved.contract_type || doc.contract_type || '-'}${when ? ' (' + when + ')' : ''} `;
+        document.getElementById('restoreBox').style.display = 'block';
+      } catch (_) {}
+    }
+    function restoreLastReview() {
+      if (!_lastDoc) return;
+      const { saved, doc } = _lastDoc;
+      const rr = doc.review_result;
+      ctx = { entity: saved.entity || doc.entity || '', contract_type: saved.contract_type || doc.contract_type || '', text: '', filename: saved.filename || null, session_id: saved.session_id, review_focus: null };
+      reviewResult = rr;
+      revisionResult = {
+        revision: { summary: { issue_clause_count: Number((rr.clause_meta || {}).issue_clause_count || 0) } },
+        clause_results: rr.clause_results,
+        meta: rr.clause_meta || null
+      };
+      analyzeState.fastDone = true;
+      analyzeState.deepDone = true;
+      analyzeState.active = false;
+      showStage('stageResult');
+      document.getElementById('resultTitle').innerText = '검토 결과(저장본에서 다시 열기)';
+      buildResult();
+    }
+    checkLastReview();
 
     function goStart() {
       showStage('stageStart');
