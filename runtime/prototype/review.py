@@ -682,6 +682,8 @@ def to_review(out: dict[str, Any], *, contract_text: str, allowed_text: str = ""
                 ri = {"edit_type": "replace" if target else "insert_after", "target_text": target,
                       "replacement_text": repl, "edit_location": loc,
                       "blanked_terms": n_blank}
+                if not target and _s(rw.get("anchor_text")).strip():
+                    ri["anchor_text"] = _s(rw.get("anchor_text"))   # 호·항 신설의 기준 단락(placement.place)
             else:
                 dropped.append({"id": iid, "why": "수정 문구 걷어냄(원문 대상 없음 또는 우리에게 불리한 방향)", "quote": target[:80]})
         checks = [{"what": _s(c.get("what")), "who": _s(c.get("who")) or "사업부", "when": _s(c.get("when")) or "서명 전"}

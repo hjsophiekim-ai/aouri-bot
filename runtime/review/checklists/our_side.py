@@ -224,6 +224,10 @@ def keep_item_number(target: str, repl: str) -> str:
     if not mt and re.match(r"\s*[①-⑳]\s", _s(repl)):
         # 바꿀 문장에는 항 번호가 없는데(번호 뒤 본문만 인용) 수정 문구가 번호로 시작하면 "① ① …" 로 두 번 찍힌다(2026-12-18)
         return re.sub(r"^\s*[①-⑳]\s*", "", _s(repl), count=1)
+    if not mt and re.match(r"\s*\d{1,2}\s*\.\s+\S", _s(repl)) and not re.match(r"\s*\d{1,2}\s*\.", _s(target)) \
+            and len(re.findall(r"(?m)^\s*\d{1,2}\s*\.\s", _s(repl))) <= 1:
+        # "1." 식 항 번호도 같다 — 2026-12-23 숏폼 계약: 제4조 3. 의 본문만 바꾸는데 "3. “수임인”은…" 으로 시작해 "3. 3." 이 됐다
+        return re.sub(r"^\s*\d{1,2}\s*\.\s*", "", _s(repl), count=1)
     if not mt or not mr or _k(mt.group(1)) == _k(mr.group(1)):
         return repl
     if len(re.findall(r"[①-⑳]", repl)) > 1 or len(re.findall(r"(?m)^\s*\d{1,2}\s*[.)]", repl)) > 1:

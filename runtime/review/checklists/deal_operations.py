@@ -65,6 +65,10 @@ _NOTICE_SHORT = re.compile(r"within\s+(?:one|two|three|four|five|six|seven|[1-7]
                            r"[\s\S]{0,200}?(?:forfeit|lose|waive)|"
                            r"(?:[1-7])\s*일\s*(?:이내|내)[^.\n]{0,60}(?:상실|청구할 수 없)", _I)
 _COSTS = re.compile(r"expenses?|travel|accommodation|buffer|contingenc|out[- ]of[- ]pocket|실비|출장비|여비|예비비|추가\s*비용", _I)
+#: 상대방이 우리에게 청구·정산하는 비용임을 보이는 말
+_COST_CLAIM = re.compile(r"청구|정산|상환|변제|지급(?:받|을\s*요청)|reimburs|invoice|charg|bill(?:ed|able)|recharg", _I)
+#: 우리가 제3자(전문업체·관공서)에게 직접 내는 실비 — 상대방 청구 대상이 아니다
+_COST_THIRD = re.compile(r"관공서|납부비|공과금|수수료\s*등\s*실비|전문업체\s*비용|third[- ]party\s+(?:fees|costs)|paid\s+directly", _I)
 _CAP = re.compile(r"\bcap(?:ped)?\b|not (?:to )?exceed|maximum|up to (?:EUR|USD|€|\$)|한도|초과하지|상한", _I)
 _NET = re.compile(r"net\s+(\d{1,2})\s+days|within\s+(\d{1,2})\s+(?:calendar\s+)?days\s+(?:of|after|from)[^.\n]{0,30}invoice|"
                   r"(?:청구서|세금계산서)[^.\n]{0,30}?(\d{1,2})\s*일\s*(?:이내|내)", _I)
@@ -127,6 +131,23 @@ def operations_gaps(out: dict[str, Any], contract_text: str) -> list[dict[str, s
     gaps += structure_gaps(out, frame)
     gaps += linked_and_promise_gaps(out, text, frame)
     gaps += agency_gaps(out, text, frame)
+    # 설계·디자인·인테리어 용역 — 법무팀 수정본에서 일반화한 장치(2026-12-21)
+    from runtime.review.checklists.design_service import design_gaps
+
+    gaps += design_gaps(out, text, frame)
+    # 교육·행사·캠프 위탁과 금액 공식 시나리오(2026-12-21 교육계약 실측)
+    from runtime.review.checklists.event_service import event_gaps, scenario_gaps
+
+    gaps += event_gaps(out, text, frame)
+    # 영상·광고 콘텐츠 제작(생성형 AI 포함) — 2026-12-21 캠페인 영상 제작계약 실측
+    from runtime.review.checklists.content_ai import content_gaps
+
+    gaps += content_gaps(out, text, frame)
+    # 크리에이터 게시형 광고와 대금 계약의 배상·지연 정리 — 2026-12-23 숏폼 광고 계약 실측
+    from runtime.review.checklists.influencer import influencer_gaps
+
+    gaps += influencer_gaps(out, text, frame)
+    gaps += scenario_gaps(out, text, frame)
     if frame:
         out["frame_handled"] = sorted(set(frame))
     gaps += promised_edit_gaps(out, text)
@@ -149,10 +170,16 @@ def operations_gaps(out: dict[str, Any], contract_text: str) -> list[dict[str, s
             if re.search(r"\d+\s*%|(?:EUR|USD|KRW|€|\$)\s*[\d,]+|[\d,]+\s*원", ln):
                 pay.append(ln.strip())
     unlinked = [p for p in pay if not _ACCEPT.search(p)]
-    if pay and len(unlinked) >= max(1, len(pay) // 2):
+    # 본문 대금 조가 이미 중도금·잔금을 검수와 묶었으면 표지 요약표("선급금 40%: ₩… (계약 시)")에 검수 낱말이 없어도 보완하지
+    # 않는다 — 요약표만 보고 대금 조 전체를 다시 써 합의된 지급기한(10일)을 [30]일로 바꾸고 새 서류(착수 신고서)를 지급 조건에
+    # 넣었다(2026-12-21 실측: 법무팀은 기한을 그대로 두고 보증서·세금계산서만 전제로 함)
+    linked_body = any(_ACCEPT.search(p) and re.search(r"중도금|잔금|instal|milestone|balance|final\s+payment", p, _I)
+                      for p in _sentences_with(re.compile(r"중도금|잔금|instal|milestone|balance|final\s+payment", _I), text))
+    if pay and len(unlinked) >= max(1, len(pay) // 2) and not linked_body:
         add("ACCEPT-PAY", "대금 청구가 날짜·착수만 기준이고 우리 검수·승인과 연결되지 않음",
             "중도금·잔금은 해당 산출물을 우리가 검수·승인한 뒤에만 청구하고, 착수금은 서명·실제 착수 후 청구하게 하라. "
-            "승인 대상 산출물이 납품 목록에 없으면 함께 넣고, 청구서에 증빙을 붙이게 하라. 청구 일정표의 각 줄을 고친다.",
+            "승인 대상 산출물이 납품 목록에 없으면 함께 넣고, 청구서에 증빙을 붙이게 하라. 청구 일정표의 각 줄을 고친다. "
+            "합의된 지급 비율·지급기한(일수)은 바꾸지 말고, 지급 조건에 계약에 없던 서류를 새로 더하지 마라.",
             r"accept|approv|검수|승인", unlinked)
     soft = _sentences_with(_SOFT_DUE, text)
     if soft:
@@ -172,11 +199,20 @@ def operations_gaps(out: dict[str, Any], contract_text: str) -> list[dict[str, s
             "합의한 요건에 못 미치면 무상 보완을 요구할 수 있게 하고, 보완 기한을 넘기면 감액·제3자 보완 비용 청구·해지를 할 수 있게 하라. "
             "통지 기간은 검수에 필요한 기간으로 늘려라.",
             r"remed|correct|claim|보완|청구", bars)
-    costs = [c for c in _sentences_with(_COSTS, text) if not _CAP.search(c)]
+    # 상대방이 우리에게 청구하는 비용일 때만 본다. "전문업체 비용 및 관공서 납부비 등 실비는 갑 부담" 처럼 우리가 제3자에게
+    # 직접 내는 돈까지 잡아 "을은 실비·예비비를 한도 안에서 청구할 수 있다" 를 넣으면, 없던 청구권을 상대방에게 만들어 준다
+    # (2026-12-21 실측: 설계 용역계약 — 예비비 조항이 없는데 '예비비' 청구 근거를 새로 넣음).
+    costs = [c for c in _sentences_with(_COSTS, text) if not _CAP.search(c)
+             and _COST_CLAIM.search(c) and not _COST_THIRD.search(c)]
     if costs and not any(_CAP.search(c) for c in _sentences_with(_COSTS, text)):
-        add("COST-CAP", "실비·예비비·추가 비용에 사전 승인 한도가 없음",
-            "실비·예비비·추가 업무 비용은 우리 사전 서면 승인분만, 총한도(값이 정해지지 않았으면 [ ])와 영수증 정산으로 청구하게 하라. "
-            "상대방 귀책 지연·오류 수정 비용은 청구할 수 없게 하라.",
+        kinds = [k for k, rx in (("실비", r"실비|expense|out[- ]of[- ]pocket"), ("출장비", r"출장비|여비|travel|accommodation"),
+                                 ("예비비", r"예비비|buffer|contingenc"), ("추가 비용", r"추가\s*비용"))
+                 if re.search(rx, " ".join(costs), _I)] or ["추가 비용"]
+        kname = "·".join(kinds)
+        add("COST-CAP", f"상대방이 청구하는 {kname}에 사전 승인 한도가 없음",
+            f"상대방이 청구하는 {kname}은 우리 사전 서면 승인분만, 총한도(값이 정해지지 않았으면 [ ])와 영수증 정산으로 청구하게 하라. "
+            "상대방 귀책 지연·오류 수정 비용은 청구할 수 없게 하라. 계약에 없는 비용 항목(예비비 등)을 새로 만들거나, 우리가 제3자에게 "
+            "직접 내는 비용을 상대방 청구 대상으로 바꾸지 마라.",
             r"\bcap|한도|not (?:to )?exceed|초과", costs)
     for m in _NET.finditer(text):
         days = next((int(g) for g in m.groups() if g), 0)
@@ -376,6 +412,10 @@ def linked_and_promise_gaps(out: dict[str, Any], text: str, handled: list[str]) 
     ban = [x for x in _sentences_with(_BAN, text) if not (o_rx and o_rx.search(x))]
     if ban:
         term = " ".join(_sentences_with(re.compile(r"해지|해제|terminat", _I), text))
+        # 해지 조의 호("2. 을이 갑의 승낙없이 … 양도, 하도급한 경우")에는 '해지' 낱말이 없다 — 해지·해제 조 전체를 함께 본다
+        for hm in re.finditer(r"(?m)^\s*제\s*\d+\s*조[^\n]*(?:해지|해제)[^\n]*", text):
+            nx = re.search(r"(?m)^\s*제\s*\d+\s*조", text[hm.end():])
+            term += " " + text[hm.start(): hm.end() + (nx.start() if nx else len(text) - hm.end())]
         # 금지 조항의 조 번호 — 그 문장 안, 없으면 바로 앞 조 머리글
         arts = set()
         for b in ban:
@@ -383,7 +423,9 @@ def linked_and_promise_gaps(out: dict[str, Any], text: str, handled: list[str]) 
             if m:
                 arts.add(m.group(1))
         # "채무변제를 목적으로 하는 재산양도"(도산 사유) 같은 낱말 일치는 금지 위반 해지가 아니다
-        covered = re.search(r"(?:무단|승인\s*없이|동의\s*없이)[^.\n]{0,30}(?:양도|전전대|전대|재위탁|하도급)|"
+        # "상대방의 승낙없이 … 양도, 하도급한 경우" 도 이미 해지 사유다 — '승낙' 을 몰라 같은 사유의 호를 또 넣었다(2026-12-21 실측)
+        covered = re.search(r"(?:무단|(?:승인|동의|승낙)\s*(?:을\s*받지\s*)?(?:없이|않고))[^.\n]{0,40}(?:양도|전전대|전대|재위탁|하도급)|"
+                            r"(?:양도|전전대|재위탁|하도급)\s*(?:한|하거나|하는)\s*경우|"
                             r"(?:양도|전전대|재위탁|하도급)[^.\n]{0,20}(?:금지|위반)|assign\w*\s+without|without\s+\w+\s+consent", term, _I) \
             or any(re.search(rf"제\s*{a}\s*조", term) for a in arts)
         fixed = any(re.search(r"해지", _s((i.get("rewrite") or {}).get("replacement_text")))
@@ -408,7 +450,9 @@ def linked_and_promise_gaps(out: dict[str, Any], text: str, handled: list[str]) 
 
 # ── 대행·중개 구조 — 우리가 돈을 내는 상대방과 실제 이행자가 다르다 ─────────────────────────────────────
 #: 상대방이 제3자(아티스트·출연자·제작사·하수급인 등)와 맺는 하위 계약을 이 계약이 정의하거나 예정한다
-_DOWNSTREAM_DEF = re.compile(r"“[^”]{1,20}계약”\s*(?:이란|이라\s*함은|은|이라\s*한다)[^.\n]{0,160}(?:체결|맺)", _I)
+#: 하위 계약 정의("“모델 계약”이란 … 체결하는 계약") — 계약서 자신의 정의("“본 계약”이라 한다)을 체결")는 아니다(2026-12-21 영상 제작
+#: 계약 실측: 그 정의를 하위 계약으로 읽어 대행 구조 장치(확약서·직접 지급)가 붙었다)
+_DOWNSTREAM_DEF = re.compile(r"“(?!\s*(?:본|이|당해)\s*계약)[^”]{1,20}계약”\s*(?:이란|이라\s*함은|은|이라\s*한다)[^.\n]{0,160}(?:체결|맺)", _I)
 _PERFORMER = re.compile(r"아티스트|출연자|출연진|모델|인플루언서|크리에이터|가수|배우|연예인|실연자|소속사|매니지먼트|에이전시|"
                         r"talent|artist|influencer|performer", _I)
 _ADVANCE_PAY = re.compile(r"선금|선급금|착수금|계약금|advance\s+payment|upfront|down\s*payment", _I)
@@ -430,11 +474,26 @@ def is_agency_structure(text: str) -> bool:
     return bool(_DOWNSTREAM_DEF.search(t)) or len(_PERFORMER.findall(t)) >= 5
 
 
+def we_contract_performers(out: dict[str, Any], text: str) -> bool:
+    """출연자·아티스트 계약을 우리가 직접 맺는 구조("모델 계약은 “일룸”이 출연자 측과 직접 체결한다") — 상대방은 제작만 하므로
+    대행 구조 장치(이행자 확약서·하위 대가 직접 지급)를 붙이지 않는다(2026-12-21 영상 제작 계약: 법무 검토자는 넣지 않음)."""
+    for n in _our_names(out, text, short=True):
+        if re.search(rf"(?:모델|출연|아티스트|인플루언서)[^.\n]{{0,15}}계약은\s*[“\"']?{re.escape(n)}[”\"']?\s*(?:이|가)?[^.\n]{{0,30}}직접\s*체결", text):
+            return True
+    return False
+
+
 def agency_gaps(out: dict[str, Any], text: str, handled: list[str]) -> list[dict[str, str]]:
     """대행 구조에서 사내변호사가 반드시 두는 장치(2026-12-18 실측: 마케팅 대행사를 통한 아티스트 협업 계약 — 법무팀은 이행자 직접
     확약서·선금 선행조건·하위 대가 직접 지급을 넣었고 엔진은 놓치거나 한 문장으로 끝냈다). 엔진 문구에 없을 때만 다시 맡긴다."""
-    if not is_agency_structure(text) or not we_pay(out, text):
+    if not is_agency_structure(text) or not we_pay(out, text) or we_contract_performers(out, text):
         return []
+    # 비례: 소액 게시형 광고(크리에이터 몇 팀, 수백만 원)에는 별지 확약서·선금 선행 서류를 붙이지 않는다 — 크리에이터 교체 동의와
+    # 동일 책임(IF-CHANGE)으로 다룬다(2026-12-23 숏폼 계약 630만원: 엔진은 10개 항 확약서와 경쟁 제한을 넣었고 법무팀은 넣지 않음)
+    from runtime.review.checklists.influencer import SMALL_DEAL_WON, contract_amount, is_posting_deal
+
+    _amt = contract_amount(text)
+    small = is_posting_deal(text) and 0 < _amt < SMALL_DEAL_WON
     gaps: list[dict[str, str]] = []
 
     def need(key: str, label: str, ask: str, *rxs: str) -> None:
@@ -444,7 +503,8 @@ def agency_gaps(out: dict[str, Any], text: str, handled: list[str]) -> list[dict
         else:
             gaps.append({"key": key, "label": label, "ask": ask})
 
-    need("AG-UNDERTAKE", "대행 구조 — 실제 이행자가 우리에게 직접 의무를 지는 장치(확약서)가 없음",
+    if not small:
+      need("AG-UNDERTAKE", "대행 구조 — 실제 이행자가 우리에게 직접 의무를 지는 장치(확약서)가 없음",
          "실제 이행자(구성원 전원)와 그 소속사가 우리에게 직접 의무를 지는 확약서를 계약서 끝에 '[별지] … 확약서' 서식 전문으로 "
          "신설하고(rewrite 하나: target_text 는 빈 문자열, location 은 '계약서 끝(서명란 뒤) [별지] 신설', replacement_text 는 "
          "'[별지] … 확약서' 제목·수신·확약 문장·번호 항목·날짜·서명란까지 서식 전문), 본문에는 상대방이 하위 계약 체결과 동시에 그 확약서를 제출할 의무와, 이행자가 확약서에 따라 우리에게 직접 의무를 "
@@ -454,7 +514,7 @@ def agency_gaps(out: dict[str, Any], text: str, handled: list[str]) -> list[dict
          "결론·outside_actions 에는 가능하면 이행자(또는 소속사)와 직접 계약하는 방안을 먼저 제안한다고 적는다. "
          "위약벌은 넣지 않는다.",
          r"확약", r"^\s*\[?\s*별\s*지")   # 본문의 "별지 서식에 따라" 만으로는 서식이 생기지 않는다 — 별지 전문이 있어야 한다
-    if _ADVANCE_PAY.search(text):
+    if _ADVANCE_PAY.search(text) and not small:
         need("AG-PRECOND", "대행 구조 — 선금을 이행자 확보 서류 없이 지급함",
              "선금 지급 조건 칸(또는 문장)을 고쳐, 하위 계약 사본·이행자 확약서·선급금 보증증권을 모두 제출받고 세금계산서를 받은 뒤에 "
              "지급하게 하라. 사업부가 '선금 전에는 확인할 수 없다' 고 했어도 안전장치를 지급 뒤로 미루지 말고, 서류를 낼 확정 기한"
@@ -524,7 +584,7 @@ _RX_PARTY_FIX = re.compile(r"당사자|법인|legal entity|party name", _I)
 def _always(iid: str, requested: set[str], title: str = "") -> bool:
     """분량과 관계없이 남기는 쟁점: 사업부 요청과 연결된 것(나뉜 수정 포함), 체결 전 필수 정정(당사자·별첨),
     거래 운영 장치 보완(원칙 26 — 실무에서 실제로 다투는 지점이라 검토 지시로 반드시 다룬다)."""
-    return (_base(iid) in requested or iid in requested or iid.startswith(("ENT-", "ATT-", "OP"))
+    return (_base(iid) in requested or iid in requested or iid.startswith(("ENT-", "ATT-", "ANS-", "OP"))
             or bool(_RX_PARTY_FIX.search(title)))
 
 

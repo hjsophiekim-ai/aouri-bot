@@ -52,6 +52,22 @@ def doc_of(cr: dict[str, Any], parts: list[DocPart], combined: str = "") -> int:
                     if p.index in hits and p.role != MAIN_ROLE and any(n in where for n in _names(p)):
                         return p.index
                 return hits[0]
+    loc = str(ri.get("edit_location") or "")
+    # 대상 문장 없이 조를 새로 넣는 수정("제20조 뒤에 제21조 신설")은 위치 표시의 조가 있는 문서로 — 제목에 '견적서' 가 들어 있다고
+    # 견적서로 보내면 그 문서에는 제20조가 없어 보류된다(2026-12-21 실측: 문서 우선순위 조가 빠짐)
+    if not _norm(ri.get("target_text")) and (ri.get("new_article") or re.search(r"신설|뒤에|다음에", loc)):
+        named = [p.index for p in sorted((p for p in parts if p.role != MAIN_ROLE), key=lambda p: -len(p.label))
+                 if any(n in loc for n in _names(p))]
+        if named:
+            return named[0]
+        m = re.search(r"제\s*(\d+)\s*조", loc)
+        if m:
+            rx = re.compile(rf"(?m)^[\s.．·•]*제\s*{m.group(1)}\s*조")
+            has = [p for p in parts if rx.search(p.text)]
+            main = [p.index for p in has if p.role == MAIN_ROLE]
+            if main or has:
+                return (main or [has[0].index])[0]
+        return next((p.index for p in parts if p.role == MAIN_ROLE), 1)
     where = " ".join(str(x or "") for x in (ri.get("edit_location"), cr.get("display_path"), cr.get("clause_title")))
     if re.search(r"별\s*지", str(ri.get("edit_location") or "")):
         return next((p.index for p in parts if p.role == MAIN_ROLE), 1)

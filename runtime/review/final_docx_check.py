@@ -27,7 +27,7 @@ from typing import Any
 from runtime.review import deal_flow as _df
 
 # "제7조 ③에 따른 …", "제7조 제5항의 …" 처럼 조를 인용하며 시작하는 문장(표 칸 등)은 머리글이 아니다(2026-12-18 실측)
-_RX_ART_HEAD = re.compile(r"^\s*제\s*(\d+)\s*조(?:\s*의\s*(\d+))?(?=[\s(（]|$)"
+_RX_ART_HEAD = re.compile(r"^\s*[.．·•]*\s*제\s*(\d+)\s*조(?:\s*의\s*(\d+))?(?=[\s(（]|$)"
                           r"(?!\s*(?:[①-⑳]|제\s*\d+\s*(?:항|호)|에\s|에서|의\s|에\s*따|및|·|,))")
 NOT_REFLECTED = "제안만 있음·파일 미반영"
 #: 시스템이 문서 첫머리에 붙이는 안내 단락 — 계약 본문이 아니다

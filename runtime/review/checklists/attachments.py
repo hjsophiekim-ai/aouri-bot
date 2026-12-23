@@ -51,13 +51,27 @@ def missing_attachments(contract_text: str) -> list[str]:
     return list(out.values())
 
 
+#: 확정 전 표시 — 【60】(검은 괄호로 강조한 협상 중 숫자), 【실측 후 확정】, "실측 후 확정", "착수 후 협의"
+#: (2026-12-21 실측: 설계 용역계약 "【60】일", "【실측 후 확정】" 이 남았는데 '체결 전 필수 확정 0건' 으로 나감)
+_RX_DRAFT_MARK = re.compile(r"【\s*(?:[\d.,]+\s*%?|[^】\n]{0,20}?(?:확정|협의|결정|미정|예정)[^】\n]{0,10}?)\s*】"
+                            r"|(?<![가-힣])[가-힣]{1,6}\s*후\s*(?:확정|결정)(?![가-힣])")
+#: 날짜 공란 — "2026년 12월 일", "년 월 일"
+_RX_DATE_BLANK = re.compile(r"\d{4}\s*년\s*\d{1,2}\s*월\s+일(?![가-힣\d])|(?<![\d가-힣])년\s+월\s+일(?![가-힣])")
+
+
 def pending_phrases(contract_text: str) -> list[tuple[str, str]]:
     """미확정 문구와 그 줄(앞뒤 문맥)."""
     text = contract_text or ""
     out: list[tuple[str, str]] = []
     seen: set[str] = set()
-    for m in _RX_PENDING.finditer(text):
+    marks = list(_RX_PENDING.finditer(text)) + list(_RX_DRAFT_MARK.finditer(text)) + list(_RX_DATE_BLANK.finditer(text))
+    marks.sort(key=lambda m: m.start())
+    for m in marks:
         a = text.rfind("\n", 0, m.start()) + 1
+        if text.startswith("【문서 ", a):
+            continue   # 여러 문서 묶음의 문서 머리표
+        if m.re is _RX_DATE_BLANK and m.group(0) in {w for w, _ in out}:
+            continue
         b = text.find("\n", m.end())
         line = re.sub(r"\s+", " ", text[a:b if b >= 0 else len(text)]).strip()[:120]
         if line in seen:
@@ -103,7 +117,7 @@ def attachment_issues(out: dict[str, Any], contract_text: str) -> list[dict[str,
         lines = "; ".join(f"'{line}'" for _w, line in pend[:4])
         issues.append({
             "id": f"{ISSUE_PREFIX}-02",
-            "title": "계약서에 미확정 문구(" + ", ".join(dict.fromkeys(w for w, _ in pend)) + ")가 남아 있음",
+            "title": "계약서에 미확정 문구(" + ", ".join(list(dict.fromkeys(w for w, _ in pend))[:4]) + ")가 남아 있음",
             "clause_path": "미확정 문구",
             "clause_title": "",
             "risk": "HIGH",
@@ -123,8 +137,102 @@ def attachment_issues(out: dict[str, Any], contract_text: str) -> list[dict[str,
     return issues
 
 
+#: 다른 문서를 계약 내용으로 끌어들이는 문장 — "설계 용역비 내역은 2026.12.09 제출 견적서로 갈음한다"
+_RX_INCORP = re.compile(r"(견적서|제안서|산출\s*내역서?|사업\s*계획서|발주서)[^.\n]{0,25}?(?:으로|로)\s*갈음"
+                        r"|(견적서|제안서|산출\s*내역서?)[^.\n]{0,30}?(?:계약의\s*일부|일부를\s*구성|효력을\s*가진다)")
+
+
+def incorporated_issue(out: dict[str, Any], contract_text: str) -> dict[str, Any] | None:
+    """편입 문서(견적서 등)를 끌어들이는데 그 문서가 함께 오지 않았으면 — 그 문서의 지급조건·제외 범위가 계약 내용이 된다.
+
+    2026-12-21 실측(설계 용역계약): "용역비 내역은 견적서로 갈음" 하는데 견적서에는 '인허가·현장 감리 별도' 와 40/40/20 지급조건이
+    있었다(계약서는 인허가·감리 포함, 40/50/10). 엔진은 견적서 첨부 여부만 사업부에 묻고 이 구조 문제를 짚지 않았다.
+    함께 올라온 경우의 실제 대조는 여러 문서 검토(multidoc.crosscheck)가 한다.
+    """
+    text = contract_text or ""
+    m = _RX_INCORP.search(text)
+    if not m:
+        return None
+    doc = re.sub(r"\s+", "", m.group(1) or m.group(2))
+    if re.search(rf"(?m)^【문서\s*\d+/\d+\s*·\s*{doc}", text):
+        return None
+    if _covered(out, [doc, "우선"]):
+        return None
+    line = re.sub(r"\s+", " ", m.group(0)).strip()
+    return {
+        "id": f"{ISSUE_PREFIX}-03",
+        "title": f"{doc}를 계약 내용으로 끌어들이는데 {doc}가 붙어 있지 않고 본문과의 우선순위가 없음",
+        "clause_path": "편입 문서",
+        "clause_title": "",
+        "risk": "HIGH",
+        "action_type": "체결 전 확인",
+        "missing_clause": False,
+        "quote": m.group(0),
+        "current": f"계약서는 '{line}' 라고 해 {doc}를 계약 내용으로 삼는데, 받은 문서에는 {doc}가 없다.",
+        "problem": (f"{doc}에 적힌 지급조건·업무 범위·제외 항목(예: '인허가·감리 별도')도 계약 내용이 된다. 본문과 다르면 상대방이 "
+                    f"유리한 쪽을 주장해 대금·범위 다툼이 생긴다."),
+        "action": (f"{doc}를 받아 본문(지급조건·과업 범위·금액)과 대조하고 계약서에 붙인 뒤 서명한다. '{doc}는 용역비 산출 내역에 "
+                   f"한하여 효력이 있고, 지급조건·업무 범위 등이 본문·과업내용서와 다르면 본문이 우선한다' 는 문장을 넣는다. "
+                   "실익: 대금·범위 다툼 차단. 수용 가능성: 높음 — 상대방이 낸 문서의 효력 범위를 정하는 것. 양보안: 우선순위만 정한다. "
+                   f"상대방 사유: {doc}와 본문의 관계를 명확히 해 해석 차이를 없애기 위한 요청입니다."),
+        "rewrite": {},
+        "outside_actions": [{"what": f"{doc} 수령 후 본문(지급조건·과업 범위·금액)과 대조", "who": "사업부·법무", "when": "서명 전"}],
+        "compliance_basis": "",
+    }
+
+
+_RX_INCORP_AT = re.compile(r"(견적서|제안서)[^\n]{0,20}?(?:로|으로)\s*갈음\s*(하며|하고|한다\.?|함|[,)])")
+_INCORP_LIMIT = "용역비 산출 근거로만 원용"
+
+
+def incorporation_mirror(out: dict[str, Any], contract_text: str) -> list[dict[str, Any]]:
+    """견적서 원용 한정을 한 곳에만 넣으면 같은 "견적서로 갈음" 문장이 남은 다른 문서(과업내용서)가 다시 견적서를 끌어들인다
+    (2026-12-21 실측: 계약서 제3조만 고치고 과업내용서 C-5·2.3 5)는 그대로 — 법무팀은 둘 다 고침). 엔진이 어딘가에 원용 한정을
+    넣었을 때만, 아직 한정이 없는 나머지 "갈음" 문장에 같은 한정을 붙인다."""
+    def _sentence(t: str, pos: int) -> str:   # 그 줄 — 날짜("2026.12.09")의 점에서 끊지 않는다
+        a = t.rfind("\n", 0, pos) + 1
+        b = t.find("\n", pos)
+        return t[a: b if b >= 0 else len(t)].strip()
+
+    text = contract_text or ""
+    reps = [str((i.get("rewrite") or {}).get("replacement_text") or "") for i in out.get("issues") or []]
+    if not any(re.search(r"산출\s*근거|적용하지\s*아니", r) and "견적서" in r for r in reps):
+        return []
+    touched = [str((i.get("rewrite") or {}).get("target_text") or "") for i in out.get("issues") or []]
+    found: list[dict[str, Any]] = []
+    for m in _RX_INCORP_AT.finditer(text):
+        sent = _sentence(text, m.start())
+        if not sent or any(sent[:30] in t or (t and t[:30] in sent) for t in touched if t) or _INCORP_LIMIT in sent:
+            continue
+        if text.count(sent) != 1:
+            continue
+        doc, tail = m.group(1), m.group(2)
+        lim = f"{doc}는 {_INCORP_LIMIT}하며, {doc}의 업무범위 제외 사항 및 지불조건은 적용하지 아니함"
+        if tail.startswith("한다"):
+            repl = sent.replace(m.group(0), m.group(0).rstrip(".") + (". " if m.group(0).endswith(".") else ". ")
+                                + f"다만 {doc}는 {_INCORP_LIMIT}하며, {doc}의 업무범위 제외 사항 및 지불조건은 적용하지 아니한다.", 1)
+        elif tail in ",)":
+            repl = sent.replace(m.group(0), m.group(0)[:-1] + f", {_INCORP_LIMIT}" + tail, 1)
+        else:
+            repl = sent.replace(m.group(0), m.group(0) + f"({lim})", 1)
+        if repl == sent:
+            continue
+        found.append({
+            "id": f"{ISSUE_PREFIX}-M{len(found) + 1}", "title": f"다른 문서의 '{doc}로 갈음' 문구에도 원용 범위 한정을 맞춤",
+            "clause_path": "", "clause_title": "", "risk": "LOW", "action_type": "권장수정", "missing_clause": False,
+            "quote": sent[:120], "current": sent[:160],
+            "problem": f"계약서에서 {doc}의 원용 범위를 한정해도 이 문장이 그대로면 {doc}의 제외 사항·지불조건이 다시 계약 내용이 된다.",
+            "action": f"계약서와 같은 한정 문구를 붙인다. 상대방 사유: 계약서와 문구를 맞추기 위한 정리입니다.",
+            "rewrite": {"target_text": sent, "replacement_text": repl}, "outside_actions": [], "compliance_basis": "",
+        })
+    return found
+
+
 def ensure_attachments(out: dict[str, Any], contract_text: str) -> dict[str, Any]:
     extra = attachment_issues(out, contract_text)
+    inc = incorporated_issue(out, contract_text)
+    if inc:
+        extra.append(inc)
     if not extra:
         return out
     return {**out, "issues": list(out.get("issues") or []) + extra}

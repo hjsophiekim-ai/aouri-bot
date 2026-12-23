@@ -10141,6 +10141,8 @@ def build_clause_level_result(
             ours=[o for o in dict.fromkeys(_ours_rs) if o],
             theirs=[str(p.get("label") or "") for p in _pm.get("parties") or [] if isinstance(p, dict)
                     and not p.get("is_our_company") and p.get("label")],
+            request_text="\n".join([str(review_focus or "") if isinstance(review_focus, str) else "",
+                                    *[str(v) for v in (answers or {}).values()]]),
         )
     except Exception as exc:  # noqa: BLE001 - 검증 실패가 검토 결과 전체를 막지 않게
         logger.warning("revision set check failed: %s", exc)

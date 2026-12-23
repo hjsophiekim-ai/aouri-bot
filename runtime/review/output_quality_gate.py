@@ -244,8 +244,8 @@ def check_blanks(brief: Any) -> list[Violation]:
 
 # ── 4. 조항 참조 오류 ───────────────────────────────────────────────────────
 
-_RX_ART_HEAD = re.compile(r"(?m)^[ \t　]*[【\[]?\s*제\s*(\d+)\s*조(?:\s*의\s*(\d+))?")
-_RX_ART_HEAD_ALT = re.compile(r"(?m)^[ \t　]*[【\[]?\s*제\s*(\d+)\s*의\s*(\d+)\s*조")
+_RX_ART_HEAD = re.compile(r"(?m)^[ \t　]*[.．·•【\[]*\s*제\s*(\d+)\s*조(?:\s*의\s*(\d+))?")
+_RX_ART_HEAD_ALT = re.compile(r"(?m)^[ \t　]*[.．·•【\[]*\s*제\s*(\d+)\s*의\s*(\d+)\s*조")
 _RX_ART_REF = re.compile(r"제\s*(\d+)\s*조(?:\s*의\s*(\d+))?|제\s*(\d+)\s*의\s*(\d+)\s*조")
 _RX_LAW_BEFORE = re.compile(r"(?:법|법률|령|규칙|규정|지침|고시|기준|협약|조약|부칙|동법|같은\s*법|시행령|시행규칙|(?<![A-Za-z])[A-Z]{2,6})\s*$")
 _RX_EN_HEAD = re.compile(r"(?mi)^[ \t]*(?:article|section)\s+(\d+)\b")
@@ -503,7 +503,9 @@ def _hold_violations(brief: Any, violations: list[Violation]) -> list[Violation]
         if m:
             for r in getattr(brief, "requests", []) or []:
                 if _s(getattr(r, "index", "")) == m.group(1):
-                    r.answer, r.status, r.items = REQUEST_HOLD_ANSWER, "확인 필요", []
+                    # 답한 쟁점 번호는 남긴다 — 답 문장의 결함 때문에 사업부가 받을 답(어느 쟁점이 이 요청의 답인지)까지
+                    # 지우면 핵심 질문에 답하지 않은 검토가 된다(2026-12-21 실측: 요청 1 이 "따로 알려 드립니다" 로만 나감)
+                    r.answer, r.status = REQUEST_HOLD_ANSWER, "확인 필요"
                     r.status_reason = (v.category + " — " + v.detail)[:160]
                     held.append(v)
             continue

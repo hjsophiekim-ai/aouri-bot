@@ -1144,6 +1144,12 @@ def _is_must_confirm(it: "BriefItem") -> bool:
         return False
     if it.action_type in ("체결 전 확인", "사업부 결정"):
         return True
+    if it.risk in ("HIGH", "MEDIUM") and it.undecided \
+            and not any(re.search(r"별\s*지|서명란", c) for c in it.clauses) and not re.search(r"서식", it.title):
+        # 별지 서식의 이름·서명 칸은 상대방과 정할 거래 조건이 아니다
+        # 수정 문구에 상대방과 정할 빈칸([ ]개월·소비자가 [ ]·연 [ ]%)이 남으면 체결 전에 값을 정해야 한다 — 빈칸이 셋인데
+        # "체결 전 필수 확정 사항 0건" 으로 나갔다(2026-12-23 숏폼 계약)
+        return True
     return it.risk == "HIGH" and bool(_RX_MUST_CONFIRM.search(it.title))
 
 
@@ -1441,6 +1447,8 @@ def brief_sections(b: BusinessBrief) -> list[tuple[str, list[tuple[str, str]]]]:
     for r in b.requests:
         # 요청 답은 쟁점 번호로 잇는다 — 내용은 아래 쟁점이 한 번만 설명한다(2~3쪽 목표)
         ans = f"→ {', '.join(r.items)}" if r.items else _two(r.answer)
+        if r.items and _s(getattr(r, "status", "")) == "확인 필요" and _s(r.answer):
+            ans += f" ({_two(r.answer, 1)})"
         s1.append(("m", f"요청 {r.index}. {_clip(r.request, 80)} {ans}"))
     out.append(("1. 검토 결론", s1))
 
@@ -1508,6 +1516,14 @@ def brief_sections(b: BusinessBrief) -> list[tuple[str, list[tuple[str, str]]]]:
             done = any(e.new_text and (not e.applied or e.applied == "applied") for e in it.edits)
             s3.append(("p", f"· {it.no} {it.title}" + (f" ({where})" if where else "")
                        + (" — 변경추적본에 반영" if done else " — 상대방과 문구 정리 필요")))
+    # '현행 유지' 쟁점도 번호를 받는다 — 여기서 빼면 "쟁점 11 → 쟁점 13" 처럼 번호가 건너뛰어 빠진 쟁점이 있는 것처럼 읽힌다
+    # (2026-12-21 실측: 쟁점 12 누락)
+    keep = [it for it in b.cards if it.action_type == "현행 유지" and id(it) not in must_ids]
+    if keep:
+        s3.append(("h", "검토했으나 고치지 않는 조항"))
+        for it in keep:
+            where = ", ".join(c for c in it.clauses if c)
+            s3.append(("p", f"· {it.no} {it.title}" + (f" ({where})" if where else "") + " — 현행 유지"))
     if not s3:
         s3.append(("p", "그 밖에 고칠 조항은 없습니다."))
     out.append(("3. 쟁점별 요약 (위험도순)", s3))
@@ -1527,7 +1543,11 @@ def brief_sections(b: BusinessBrief) -> list[tuple[str, list[tuple[str, str]]]]:
         s4.append(("p", "위 필수 확정 사항 외에 계약 전에 따로 확인할 사항이 없습니다."))
     out.append(("4. 계약 전 확인사항", s4))
 
-    s5 = [("m", "함께 받는 파일: 계약서 변경추적본·클린본(국·영 수정 문구 반영). 상세 근거는 법무 내부 분석본에 있습니다.")]
+    # 국·영 병기 계약일 때만 "국·영" 이라고 쓴다(2026-12-21 실측: 국문 단일 계약에 '국·영 수정 문구 반영' 으로 나감)
+    _bi = any(getattr(e, "new_text", "") and re.search(r"[A-Za-z]{4,}\s+[A-Za-z]{3,}\s+[A-Za-z]{3,}", _s(e.new_text))
+              for it in b.cards for e in it.edits)
+    s5 = [("m", "함께 받는 파일: 계약서 변경추적본·클린본" + ("(국·영 수정 문구 반영)" if _bi else "")
+           + ". 상세 근거는 법무 내부 분석본에 있습니다.")]
     held = [it.no for it in b.cards if it.status == STATUS_PENDING and getattr(it, "_wording_held", False)]
     if held:
         s5.append(("m", f"{', '.join(held)}의 수정 문구는 법무가 확인한 뒤 확정합니다 — 변경추적본에 같은 부분이 있어도 그때까지는 초안입니다."))
@@ -1684,9 +1704,20 @@ def _clip(text: str, n: int) -> str:
     return (cut[:sp] if sp > n * 0.6 else cut).rstrip(" ,·(") + "…"
 
 
+#: 상대방의 신용·자력에 대한 근거 없는 추측("을이 무자력일 가능성은 낮지 않음") — 외부로 전달될 수 있는 문서에 쓰지 않는다
+#: (2026-12-21 실측). 위험이 생기는 경우로 바꿔 쓴다.
+_RX_CREDIT_GUESS = re.compile(r"[,，]?\s*(?:“?[가-힣A-Za-z]{1,10}”?\s*(?:이|가)\s*)?(?:무자력|도산|부도|파산|지급\s*불능)(?:일|할|될)\s*"
+                              r"가능성(?:은|이)?\s*(?:낮지\s*않|높|상당|있)[^,.;/]*")
+
+
+def _no_credit_guess(text: str) -> str:
+    t = _RX_CREDIT_GUESS.sub(", 상대방 자력이 나빠지는 경우에 대비", _s(text))
+    return re.sub(r"^,\s*", "", re.sub(r",\s*,", ",", t)).strip()
+
+
 def _value_line(rows: list[tuple[str, str]], it: "BriefItem") -> None:
     """실익·수용 가능성 한 줄 — 사업팀이 이 요구를 얼마나 밀어야 할지 정하는 근거(2026-12-09)."""
-    parts = [f"실익: {_two(it.benefit, 1)}" if it.benefit else "", f"수용 가능성: {_two(it.acceptance, 1)}" if it.acceptance else ""]
+    parts = [f"실익: {_no_credit_guess(_two(it.benefit, 1))}" if it.benefit else "", f"수용 가능성: {_two(it.acceptance, 1)}" if it.acceptance else ""]
     line = " / ".join(x for x in parts if x)
     if line:
         rows.append(("m", line))

@@ -159,3 +159,39 @@ class UiTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CrossCheckTest(unittest.TestCase):
+    """견적서를 끌어들이는 계약 — 지급조건·'별도' 항목·금액을 직접 대조한다(2026-12-21 실측)."""
+
+    def _parts(self):
+        from multidoc.bundle import MAIN_ROLE as MAIN, DocPart
+        main = DocPart(index=1, filename="a.pdf", role=B.MAIN_ROLE, kind="pdf",
+                       text="제4조(대금 지급) 선금 40% 계약 시 지급, 중도금 50% 승인 시 지급, 잔금 10% 준공 시 지급\n"
+                            "계약금액 ₩100,000,000\n- 관계법령에 따른 인허가 업무 진행\n- 주요 공정 4회 현장 감리 포함")
+        quote = DocPart(index=2, filename="b.pdf", role="견적서", kind="pdf",
+                        text="지불조건: 계약 시 40%, 디자인 승인 시 40%, 납품 시 20%\n• 시공·인허가·현장 감리 별도\n"
+                             "TOTAL ₩110,000,000\nGRAND TOTAL\n₩100,000,000")
+        return [main, quote]
+
+    def test_conflicts_and_amount(self):
+        from multidoc.crosscheck import cross_check
+        notes = cross_check(self._parts())
+        joined = "\n".join(notes)
+        self.assertIn("40/40/20", joined)
+        self.assertIn("'인허가'", joined)
+        self.assertIn("'현장 감리'", joined)
+        self.assertNotIn("'시공'", joined)
+        self.assertIn("100,000,000원)은 계약금액과 같습니다", joined)
+
+
+class InsertRoutingTest(unittest.TestCase):
+    def test_new_article_goes_to_document_with_anchor_article(self):
+        from multidoc.bundle import MAIN_ROLE as MAIN, DocPart
+        from multidoc.route import doc_of
+        P = [DocPart(index=1, filename="a.txt", role=MAIN, kind="txt", text="제20조(기타) 내용\n"),
+             DocPart(index=2, filename="b.txt", role="견적서", kind="txt", text="견적 금액 1,000원\n")]
+        cr = {"clause_title": "문서 간 우선순위·견적서 원용 한정", "original_text": "",
+              "redline_instruction": {"edit_type": "insert_after", "target_text": "", "edit_location": "제20조 뒤에 제21조 신설",
+                                      "new_article": "21"}}
+        self.assertEqual(doc_of(cr, P), 1)

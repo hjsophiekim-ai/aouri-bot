@@ -123,8 +123,14 @@ def assess_text_quality(text: str) -> TextQualityAssessment:
     )
 
 
+#: 조 머리 앞에 붙은 낱점("．제19조(통지방법)", "· 제20조") — 원문 조판 잔재다. 그대로 두면 조 머리로 읽히지 않아
+#: 실재하는 제19조·제20조를 "없는 조" 로 판정하고 그 조를 가리킨 쟁점·요청·수정이 모두 보류됐다(2026-12-21 실측).
+_RX_HEAD_STRAY = re.compile(r"(?m)^([ \t\u3000]*)[.．·•‧∙*]+[ \t\u3000]*(?=제\s*\d+\s*조)")
+
+
 def _norm_text(s: str) -> str:
     s = s.replace("\r\n", "\n").replace("\r", "\n")
+    s = _RX_HEAD_STRAY.sub(r"\1", s)
     s = re.sub(r"[ \t]+", " ", s)
     s = re.sub(r"\n{3,}", "\n\n", s)
     return s.strip()

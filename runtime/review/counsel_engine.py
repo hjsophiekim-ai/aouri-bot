@@ -231,6 +231,13 @@ def review(*, contract_text: str, entity: str, review_focus: str, answers: dict[
 
     call = call or P.call_claude
     provider = pick_provider()
+    # 사업부 답변이 계약서의 명시적 사실 여러 개와 어긋나면 엔진에 미리 알린다 — 답변만 믿고 대가 구조를 바꾸지 않게(원칙 36,
+    # 2026-12-23 숏폼 계약: "제품으로 대가 지급" 답변을 믿고 현금 계약금액·입금 계좌·대금 지연손해금을 지움)
+    from runtime.review.checklists.answer_conflict import conflict_note, guard_consideration
+
+    _note = conflict_note(contract_text, "\n".join([review_focus or "", *[str(v) for v in (answers or {}).values()]]))
+    if _note:
+        review_focus = ((review_focus or "").rstrip() + "\n\n" + _note).strip()
     kw = dict(contract_text=contract_text, entity=entity or "", answers=dict(answers or {}),
               source_path=source_docx, provider=provider)
     if str(filename or "").strip():
@@ -329,6 +336,24 @@ def review(*, contract_text: str, entity: str, review_focus: str, answers: dict[
     from runtime.review.checklists.provider_exposure import ensure_exposure
 
     out = ensure_exposure(out, contract_text)
+    # 성과물 권리를 우리에게 넘기는 계약: 2차적저작물작성권(저작권법 제45조 제2항)·저작인격권 불행사(2026-12-21)
+    from runtime.review.checklists.ip_transfer import ensure_derivative_rights
+
+    out = ensure_derivative_rights(out, contract_text)
+    # 법무팀 수정본에서 일반화한 결함(2026-12-21): 폐지된 도산 용어, 통지 침묵 승낙 간주, 선급금-보증서 순서
+    from runtime.review.checklists.legal_hygiene import ensure_hygiene
+
+    out = ensure_hygiene(out, contract_text)
+    # 견적서 원용 한정을 넣었으면 다른 문서(과업내용서)의 같은 "갈음" 문장에도(2026-12-21)
+    from runtime.review.checklists.attachments import incorporation_mirror
+
+    out = {**out, "issues": list(out.get("issues") or []) + incorporation_mirror(out, contract_text)}
+    # 실행마다 달라지면 안 되는 보정(2026-12-21 재검토): 요청·계약서에 있는 날짜를 빈칸으로 두지 않고, 법령 준수 목록에서 법령을 빼지 않는다
+    # 답변을 전제로 현금 지급 장치를 지운 수정은 빼고, 대가 구조를 체결 전 확인 쟁점으로 올린다(원칙 36)
+    out = guard_consideration(out, contract_text, answers, review_focus or "")
+    from runtime.review.checklists.fixed_points import apply_fixed_points
+
+    out = apply_fixed_points(out, "\n".join([contract_text or "", review_focus or "", *[str(v) for v in (answers or {}).values()]]))
     # 결과물 정확성(원칙 30·31, 2026-12-18): 주민등록번호 가림, 같은 문장 중복 수정 정리, 근거 없는 우리 권리 약화 제거,
     # 원문 호 번호 유지, 검토 과정 말 제거
     from runtime.review.checklists.our_side import (dedupe_rewrites, drop_noop, drop_unfounded, keep_item_number,
@@ -347,6 +372,11 @@ def review(*, contract_text: str, entity: str, review_focus: str, answers: dict[
         for f in ("problem", "current", "action", "title"):
             if it.get(f):
                 it[f] = strip_process_words(str(it[f]))
+        # 조치가 "별도 수정하지 않는다 / 현행 유지 / 다른 조 보완으로 갈음" 인데 수정 문구가 붙어 있으면 메모와 변경추적본이 어긋난다
+        # (2026-12-21 실측: 제12조 제4호 메모는 '수정하지 않음' 인데 변경추적본에는 문구가 들어감) — 조치를 따른다
+        if it.get("rewrite") and re.search(r"별도\s*수정하지\s*않|^\s*(?:이\s*조항은\s*)?(?:수정하지\s*않|현행\s*유지)|보완으로\s*갈음",
+                                           str(it.get("action") or "")):
+            it["rewrite"] = {}
         fixed_issues.append(it)
     out = drop_noop({**out, "issues": fixed_issues})
     # 사내변호사의 우선순위 — 협상 요구를 사업팀이 쓸 분량으로, 확인 질문은 서명 전에 꼭 필요한 것만(원칙 27, 2026-12-17)
@@ -356,6 +386,10 @@ def review(*, contract_text: str, entity: str, review_focus: str, answers: dict[
     # 신설 항 번호는 우선순위 정리 뒤에 — 기타 정리(LOW)로 내려가 변경추적본에 들어가지 않는 신설 항의 번호를 잡아 두면 번호가
     # 비었다(2026-12-18 실측: 제13조 ③·④ 가 정리로 내려가고 ⑤ 만 들어감)
     out = renumber_inserts(out, contract_text)
+    # 위치 바로잡기(2026-12-21 교육계약): 메모 위치를 대상 문장의 실제 조·항·호로, 호 신설의 기준 단락과 번호를 계약서 구조로
+    from runtime.review.checklists.placement import place
+
+    out = place(out, contract_text)
     # 사용자 답변·요청·계약서 메모에 나온 값은 지어낸 숫자가 아니다 — 빈칸으로 바꾸지 않는다
     allowed = "\n".join([review_focus or "", *[str(v) for v in (answers or {}).values()], *notes])
     pr = P.to_review(out, contract_text=contract_text, allowed_text=allowed)

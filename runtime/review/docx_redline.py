@@ -303,7 +303,7 @@ def _extract_article_num(text: str) -> str | None:
     return None
 
 
-_RX_ART_HEADING = re.compile(r"^\s*(?:제\s*(\d+)\s*조|第\s*(\d+)\s*條|Article\s+(\d+)\b|ARTICLE\s+(\d+)\b)")
+_RX_ART_HEADING = re.compile(r"^\s*[.．·•]*\s*(?:제\s*(\d+)\s*조|第\s*(\d+)\s*條|Article\s+(\d+)\b|ARTICLE\s+(\d+)\b)")
 
 
 def _build_article_index(paras: list[ET.Element]) -> dict[str, list[int]]:
@@ -409,6 +409,33 @@ def _is_insert(cr: dict[str, Any]) -> bool:
             and bool(str(ri.get("final_clause_text") or ri.get("replacement_text") or "").strip()))
 
 
+def redline_included(cr: Any) -> bool:
+    """변경추적본에 실제로 들어가는 수정인가 — 위치·번호 검사(revision_set_check)와 전달본의 '반영' 표시가 같은 집합을 쓴다
+    (2026-12-23 숏폼 계약: 낮음 등급 신설 조는 변경추적본에 빠지는데 번호 검사는 그 조를 세지 않아 두 신설 조가 제10조로 겹쳤고,
+    전달본은 '변경추적본에 반영' 이라고 적었다)."""
+    return (isinstance(cr, dict)
+        and (bool(cr.get("has_rewrite_change")) or bool(cr.get("has_addition")))
+        # 신설(항·조 추가)은 원문 인용이 없다(계약에 없는 조항이 문제) — 위치(edit_location)만으로 넣는다(2026-12-04 실측:
+        # 사내변호사 엔진의 '조항 없음' 신설 문구가 전부 변경추적본에서 빠져 전달본이 막혔다).
+        and (str(cr.get("original_text") or "").strip() or _is_insert(cr))
+        and not bool(cr.get("dedup_suppressed"))
+        and not bool(cr.get("keep_as_is"))
+        # 보고서·화면이 수정안으로 보여 주는 것(HIGH/MEDIUM)만 반영한다. LOW(참고·기본 숨김) 문안까지 넣으면 보고서에 없는
+        # 수정이 수정본에 들어가고, 검증되지 않은 문안이 엉뚱한 단락을 덮는다(2026-10-30 실측: 제4조 제3항용 문안이 담보
+        # 조건이 든 제4조 제2항을, 참고 문안이 제1조 소재지 줄을 덮었다).
+        and (str(cr.get("risk_tier") or "").upper() in ("HIGH", "MEDIUM")
+             # 국제계약 체크리스트의 LOW 수정은 전달본에 싣는 실무 항목이다 — 원문 정확 일치로 위치가 정해져 있다
+             or bool(cr.get("is_cross_border_check"))
+             # 사내변호사 엔진의 낮음 수정은 원문 그대로의 바꿀 문장으로 자리가 정해져 있고 전달본에 "반영" 으로 적힌다 —
+             # 빠뜨리면 주민등록번호·관할 정리가 약속만 되고 수정본에 없었다(2026-12-18 실측)
+             or (bool(cr.get("is_prototype")) and str((cr.get("redline_instruction") or {}).get("target_text") or "").strip() != "")
+             # 분량 제한으로 낮음에 접힌 신설 항·별지도 전달본에 "변경추적본에 반영" 으로 적힌다 — 위치가 조·항 번호나 별지로 정해진 것만
+             # 넣는다(2026-12-18 실측: 검수 불합격 처리·협력업체 권리 신설이 반영된다고 적혔는데 수정본에 없었다)
+             or (bool(cr.get("is_prototype")) and _is_insert(cr)
+                 and bool(re.search(r"제\s*\d+\s*조[^\n]*?(?:[①-⑳]|제\s*\d+\s*항)[^\n]*?신설|제\s*\d+\s*조\s*뒤[^\n]*?제\s*\d+\s*조(?:\s*의\s*\d+)?\s*신설|별\s*지",
+                                    str((cr.get("redline_instruction") or {}).get("edit_location") or ""))))))
+
+
 def _insert_after_el(body: ET.Element, after: ET.Element, new_els: list[ET.Element]) -> None:
     parent = _parent_of(body, after)
     at = list(parent).index(after) + 1
@@ -435,8 +462,8 @@ def _strip_display_markers(text: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", _RX_DISPLAY_MARKER.sub("", str(text or ""))).strip()
 
 
-_RX_ARTICLE_HEADING = re.compile(r"^\s*제\s*\d+\s*조(?:\s*의\s*\d+)?\s*(?:[(\[【<]|$)")
-_RX_ARTICLE_LEAD = re.compile(r"^\s*제\s*\d+\s*조(?:\s*의\s*\d+)?(?![가-힣]|\s*제\s*\d)")
+_RX_ARTICLE_HEADING = re.compile(r"^\s*[.．·•]*\s*제\s*\d+\s*조(?:\s*의\s*\d+)?\s*(?:[(\[【<]|$)")
+_RX_ARTICLE_LEAD = re.compile(r"^\s*[.．·•]*\s*제\s*\d+\s*조(?:\s*의\s*\d+)?(?![가-힣]|\s*제\s*\d)")
 
 
 #: 영문 조 제목 — "13. Term and Extraordinary Termination of the Agreement", "Article 13 Term", "Article 1. Purpose and Scope".
@@ -981,30 +1008,7 @@ def build_redline_docx(
     comments: list[dict[str, Any]] = []
 
     # 변경 있는 clause_results 필터링 (has_addition 전용 항목도 포함)
-    applicable = [
-        cr for cr in clause_results
-        if isinstance(cr, dict)
-        and (bool(cr.get("has_rewrite_change")) or bool(cr.get("has_addition")))
-        # 신설(항·조 추가)은 원문 인용이 없다(계약에 없는 조항이 문제) — 위치(edit_location)만으로 넣는다(2026-12-04 실측:
-        # 사내변호사 엔진의 '조항 없음' 신설 문구가 전부 변경추적본에서 빠져 전달본이 막혔다).
-        and (str(cr.get("original_text") or "").strip() or _is_insert(cr))
-        and not bool(cr.get("dedup_suppressed"))
-        and not bool(cr.get("keep_as_is"))
-        # 보고서·화면이 수정안으로 보여 주는 것(HIGH/MEDIUM)만 반영한다. LOW(참고·기본 숨김) 문안까지 넣으면 보고서에 없는
-        # 수정이 수정본에 들어가고, 검증되지 않은 문안이 엉뚱한 단락을 덮는다(2026-10-30 실측: 제4조 제3항용 문안이 담보
-        # 조건이 든 제4조 제2항을, 참고 문안이 제1조 소재지 줄을 덮었다).
-        and (str(cr.get("risk_tier") or "").upper() in ("HIGH", "MEDIUM")
-             # 국제계약 체크리스트의 LOW 수정은 전달본에 싣는 실무 항목이다 — 원문 정확 일치로 위치가 정해져 있다
-             or bool(cr.get("is_cross_border_check"))
-             # 사내변호사 엔진의 낮음 수정은 원문 그대로의 바꿀 문장으로 자리가 정해져 있고 전달본에 "반영" 으로 적힌다 —
-             # 빠뜨리면 주민등록번호·관할 정리가 약속만 되고 수정본에 없었다(2026-12-18 실측)
-             or (bool(cr.get("is_prototype")) and str((cr.get("redline_instruction") or {}).get("target_text") or "").strip() != "")
-             # 분량 제한으로 낮음에 접힌 신설 항·별지도 전달본에 "변경추적본에 반영" 으로 적힌다 — 위치가 조·항 번호나 별지로 정해진 것만
-             # 넣는다(2026-12-18 실측: 검수 불합격 처리·협력업체 권리 신설이 반영된다고 적혔는데 수정본에 없었다)
-             or (bool(cr.get("is_prototype")) and _is_insert(cr)
-                 and bool(re.search(r"제\s*\d+\s*조[^\n]*?(?:[①-⑳]|제\s*\d+\s*항)[^\n]*?신설|별\s*지",
-                                    str((cr.get("redline_instruction") or {}).get("edit_location") or "")))))
-    ]
+    applicable = [cr for cr in clause_results if redline_included(cr)]
 
     # 항 신설은 교체를 마친 뒤 항 번호 순으로 넣는다 — 같은 조 끝에 차례로 붙이므로 처리 순서가 곧 항 순서다
     # (2026-10-21: ⑪ 이 ⑩ 보다 먼저 들어갔다).
@@ -1013,6 +1017,9 @@ def build_redline_docx(
         if str(ri.get("edit_type") or "") not in ("insert_after", "new_clause"):
             return (0, 0, 0)
         loc = str(ri.get("edit_location") or "")
+        m = re.search(r"제\s*(\d+)\s*조[^\n]*?제\s*(\d+)\s*호\s*신설", loc)
+        if m:   # 호 신설 — 같은 자리의 제5호가 제6호보다 먼저 들어가야 한다(2026-12-21)
+            return (1, int(m.group(1)), int(m.group(2)))
         m = re.search(r"제\s*(\d+)\s*조[^\n]*?제\s*(\d+)\s*(?:항|조)\s*신설", loc)
         if m:
             return (1, int(m.group(1)), int(m.group(2)))
@@ -1173,8 +1180,9 @@ def build_redline_docx(
             _m_sub = (re.match(r"^\s*제\s*\d+\s*조\s*의\s*(\d+)", _final)
                       or re.search(r"제\s*\d+\s*조\s*의\s*(\d+)\s*신설", _loc))
             _my_sub = int(_m_sub.group(1)) if _m_sub else 0
-            if _anchor_p is None:
+            if True:
                 # 앞서 넣은 신설 조 가운데 번호가 작은 것(또는 같은 조의 항) 뒤로 — 처리 순서와 무관하게 제5조의2·3·4 차례가 된다.
+                # 기준 단락 뒤에 넣을 때도 같은 자리에 먼저 넣은 신설 단락(제5호) 뒤로 — 제6호가 제5호 앞에 서지 않게(2026-12-21)
                 while (_end + 1 < len(_all) and id(_all[_end + 1]) in _inserted_paras
                        and (_my_sub == 0 or _inserted_paras[id(_all[_end + 1])] <= _my_sub)):
                     _end += 1

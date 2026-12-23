@@ -203,6 +203,21 @@ def _swap_structure(text: str, o_rx: re.Pattern[str], t_rx: re.Pattern[str] | No
     return False
 
 
+_RX_DUTY_TERM = re.compile(r"(\d+)\s*(?:영업)?일\s*이내")
+_RX_DUTY_VERB = re.compile(r"(통지|통보|회신|지급|제출|승인|검수|확인|반환)")
+
+
+def _restates_duty(clause: str, original: str) -> bool:
+    """원문이 이미 같은 기한·같은 행위를 우리에게 걸어 둔 경우("3일 이내 승인 여부를 통지하지 않으면 승인 간주")
+    그 기한을 문장으로 다시 적은 것은 새 의무가 아니다 — 2026-12-23 숏폼 계약 '게시 전 서면 승인' 수정이 걷어내진 사례."""
+    if not original:
+        return False
+    terms = set(_RX_DUTY_TERM.findall(clause))
+    verbs = set(_RX_DUTY_VERB.findall(clause))
+    return bool(terms and verbs and terms <= set(_RX_DUTY_TERM.findall(original))
+                and verbs & set(_RX_DUTY_VERB.findall(original)))
+
+
 def check_added_text(added: str, *, contract_text: str, ours: list[str], theirs: list[str],
                      original: str = "") -> list[dict[str, str]]:
     """추가되는 문장 중 우리 권리를 줄이거나 우리 의무를 늘리는 것.
@@ -241,7 +256,7 @@ def check_added_text(added: str, *, contract_text: str, ours: list[str], theirs:
         #    개인정보 안전조치 등)은 수정 취지상 필요할 수 있어 여기서 막지 않는다.
         clauses = [c for c in re.split(r"(?<=[며고])\s*,\s*|;\s*|,\s+and\s+", sent) if c.strip()]
         ours_obl = any(_first_subject(c, o_rx, t_rx) == "ours" and RX_OBLIGATION.search(c) and _ws(c) not in original
-                       for c in clauses)
+                       and not _restates_duty(c, original) for c in clauses)
         theirs_right = any(_first_subject(c, o_rx, t_rx) == "theirs" and RX_RIGHT.search(c) for c in clauses)
         if ours_obl and theirs_right and not (original and _swap_structure(original, o_rx, t_rx)):
             out.append({"kind": "우리 의무 확대", "family": "", "sentence": sent})

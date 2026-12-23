@@ -71,6 +71,13 @@ def make_handler(service: Any) -> type:
         # ── GET ──────────────────────────────────────────────────────────────
         def do_GET(self) -> None:  # noqa: N802
             u = urlparse(self.path)
+            if u.path in ("", "/"):
+                # 이 서버(8801)의 첫 화면은 여러 파일을 첨부하는 데모 화면 — 기본 프로그램의 첫 화면(규칙 조회)은 /admin 으로 그대로 열린다
+                self.send_response(302)
+                self.send_header("Location", "/multi" + (f"?{u.query}" if u.query else ""))
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
             if u.path in ("/multi", "/multi/"):
                 from multidoc.ui import MULTI_DEMO_HTML
 
@@ -172,6 +179,11 @@ def make_handler(service: Any) -> type:
                 focus = (fields.get("review_focus") or "").strip()
                 combined = combine(parts) if len(parts) > 1 else parts[0].text
                 req = review_request(parts)
+                # 편입 문서(견적서 등)와 계약서의 지급조건·제외 범위·금액 차이를 요청으로 덧붙인다 — 엔진이 반드시 답한다
+                from multidoc.crosscheck import cross_check
+                xs = cross_check(parts) if len(parts) > 1 else []
+                if xs:
+                    req = "\n".join([req] + [f"[문서 교차 확인] {x}" for x in xs])
                 review_focus = "\n".join(x for x in (focus, req) if x) or None
                 main = next((p for p in parts if p.role == MAIN_ROLE), parts[0])
                 cls = base.classify(entity, contract_type, main.text, main.filename)

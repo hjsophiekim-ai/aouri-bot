@@ -46,13 +46,19 @@ EDIT_NEW_CLAUSE = "new_clause"
 #: "제A조(제목) 제N항 뒤에 제M항 신설"
 _RX_PARA_INSERT = re.compile(r"제\s*(\d+)\s*조(?:\s*\([^)]*\))?\s*제\s*(\d+)\s*항\s*뒤에\s*제\s*(\d+)\s*항\s*신설")
 #: "제A조 뒤에 제B조(의C) 신설"
-_RX_NEW_ART_AFTER = re.compile(r"^\s*제\s*(\d+)\s*조(?:\([^)]*\))?\s*뒤에\s*제\s*(\d+)\s*조(?:\s*의\s*(\d+))?\s*신설")
+#: "제9조 뒤에 제10조 신설" — "제9조 뒤, 서명 전 제10조 신설" 처럼 사이에 짧은 설명이 끼어도(2026-12-23 숏폼 계약: 이 표기를
+#: 읽지 못해 두 신설 조가 모두 제10조로 남고 하나가 변경추적본에서 사라졌다)
+_RX_NEW_ART_AFTER = re.compile(r"^\s*제\s*(\d+)\s*조(?:\([^)]*\))?\s*뒤(?:에)?\s*(?:,\s*[^제\n]{0,12}?\s*)?제\s*(\d+)\s*조(?:\s*의\s*(\d+))?\s*신설")
 
 
 def _live(cr: Any) -> bool:
     # 수정본(clean)도 HIGH/MEDIUM 만 반영한다(docx_redline) — 반영하는 것과 검사하는 것이 같은 집합이다.
-    return (isinstance(cr, dict) and not cr.get("dedup_suppressed") and not cr.get("keep_as_is")
-            and str(cr.get("risk_tier") or "").upper() in ("HIGH", "MEDIUM"))
+    # 낮음 등급이라도 변경추적본에 들어가는 사내변호사 엔진 신설 조·항은 번호 검사에도 센다(2026-12-23 숏폼: 신설 조 두 개가 제10조로 겹침)
+    from runtime.review.docx_redline import redline_included
+
+    if not isinstance(cr, dict) or cr.get("dedup_suppressed") or cr.get("keep_as_is"):
+        return False
+    return str(cr.get("risk_tier") or "").upper() in ("HIGH", "MEDIUM") or redline_included(cr)
 
 
 #: 계약 문안이 아니라 수정 지시문 — "제12조 제3항을 다음과 같이 수정한다. '…'" 를 그대로 넣으면 계약서에 지시문이 남는다.
@@ -257,6 +263,42 @@ def _protective_loss(target: str, replacement: str, ours: list[str] | None = Non
     return lost
 
 
+#: 특정 법원 이름 — "관할법원"·"관할 법원" 같은 일반 명사는 아니다
+_RX_COURT = re.compile(r"[가-힣]{2,}(?:지방|가정|행정|고등|회생)법원|[가-힣]{2,}지방법원\s*[가-힣]{2,}지원")
+
+
+def _worse_for_us(target: str, replacement: str, ours: list[str] | None, theirs: list[str] | None,
+                  evidence: str = "") -> str:
+    """교체가 원안보다 우리에게 불리해지는가 — 사유(불리하지 않으면 빈 문자열).
+
+    1. 관할: 원안이 우리 쪽 관할("갑의 관할 법원", "갑의 본점 소재지 관할")인데 수정안이 그 표현을 지우고 특정 법원을 박는다.
+       우리 본점 소재지 법원과 다를 수 있어(송파구 본점 → 서울동부지방법원) 유리한 원안을 불리하게 바꾸는 셈이다.
+    2. 청구권 신설: 원안에 상대방의 비용·대가 청구 문언이 없는데 수정안이 상대방이 "청구할 수 있다" 를 새로 넣는다.
+    """
+    tgt, rep = str(target or ""), str(replacement or "")
+    labs = _label_set(ours)
+    if labs and re.search(r"관할", tgt):
+        ours_forum = any(re.search(rf"{re.escape(l)}{_ALIAS}[’'\"”]?\s*의\s*(?:본점\s*|주소지\s*|소재지\s*)*(?:소재지\s*)?(?:를\s*)?관할", tgt)
+                         for l in labs)
+        still = any(re.search(rf"{re.escape(l)}{_ALIAS}[’'\"”]?\s*의[^.。]{{0,12}}관할", rep) for l in labs)
+        named = {m.group(0) for m in _RX_COURT.finditer(rep)}
+        # 우리 주소(계약서·사업부 답변)의 관할 법원으로 특정한 것은 원안의 뜻을 분명히 한 것이다 — 법무팀 수정과 같음
+        from runtime.review.court_venue import our_courts
+        if named and named <= our_courts(evidence, list(labs), list(_label_set(theirs))):
+            return ""
+        if ours_forum and not still and named and not _RX_COURT.search(tgt):
+            return ("수정안이 우리 쪽 관할(원안)을 근거 없이 특정 법원으로 바꿈 — 우리 본점 소재지 관할과 다를 수 있음. 우리 본점 "
+                    "주소를 확인해 그 관할 법원으로 특정하거나 원안을 유지")
+    tl = _label_set(theirs)
+    if tl:
+        claim = r"(?:청구|정산을\s*요구|지급을\s*요구)할\s*수\s*있"
+        def _theirs_claim(t: str) -> bool:
+            return any(re.search(rf"{re.escape(l)}{_ALIAS}[’'\"”]?\s*(?:은|는|이|가)\s[^.。]{{0,120}}{claim}", t) for l in tl)
+        if _theirs_claim(rep) and not _theirs_claim(tgt) and not re.search(r"청구|정산|상환", tgt):
+            return "수정안이 원안에 없던 상대방의 비용·대가 청구권을 새로 만듦 — 원안보다 불리할 수 있음"
+    return ""
+
+
 def _retention(target: str, replacement: str) -> float:
     toks = set(_RX_TOKEN.findall(str(target or "")))
     if not toks:
@@ -373,7 +415,21 @@ def _sync_practical_position(cr: dict[str, Any], ri: dict[str, Any]) -> None:
 
 
 #: 새 항 문구 앞에 모델이 붙여 온 항 번호("③", "(3)", "3.") — 계약 표기로 다시 붙이므로 뗀다(2026-12-10: "③ (3)" 이중 번호)
-_RX_LEAD_MARK = re.compile(r"^\s*(?:(?:[①-⑳]|[(（]\s*\d{1,2}\s*[)）]|\d{1,2}\s*[.)])\s*)+")
+#: 줄 머리 숫자 하나("4 “을”은…") 로 항을 적는 계약도 있다 — 그 번호도 떼고 계약 표기로 다시 붙인다(2026-12-21: "④ 4" 이중 번호)
+_RX_LEAD_MARK = re.compile(r"^\s*(?:(?:[①-⑳]|[(（]\s*\d{1,2}\s*[)）]|\d{1,2}\s*[.)]|\d{1,2}\s+(?=[“\"'‘가-힣]))\s*)+")
+
+
+#: 수정 문구가 스스로 새 조 머리글로 시작함 — "제28조 (특약)", 괄호 없는 "제 10 조 존속" 도(2026-12-23 숏폼 계약)
+_RX_OWN_HEAD = re.compile(r"\s*제\s*(\d+)\s*조(?:\s*의\s*\d+)?\s*(?:[(（\[]|[가-힣·ㆍ ]{1,24}\s*(?:\n|$))")
+
+
+def _renumber_head(text: str, num: str) -> str:
+    """새 조 머리글의 번호를 실제로 매긴 번호로 — 두 신설 조가 모두 "제 10 조" 로 써 오면 뒤의 것은 제11조가 되는데
+    머리글이 그대로 남아 "없는 조 참조: 제10조" 로 보류됐다(2026-12-23 숏폼 계약)."""
+    m = _RX_OWN_HEAD.match(text or "")
+    if not m or m.group(1) == str(num):
+        return text
+    return text[:m.start(1)] + str(num) + text[m.end(1):]
 
 
 def _marker(body: str, art: str, n: int) -> str:
@@ -387,8 +443,16 @@ def _marker(body: str, art: str, n: int) -> str:
         seg = body[m.end(): m.end() + (nxt.start() if nxt else 2000)]
     paren = len(re.findall(r"(?:^|\n)\s*[(（]\d{1,2}[)）]", seg))
     circ = len(re.findall(r"[①-⑳]", seg))
-    if paren > circ:
+    # 줄 머리 숫자만 쓰는 항("2 “갑”은…", 호는 "1." 로 구분) — Word 자동 번호를 텍스트로 뽑은 계약
+    plain = len(re.findall(r"(?:^|\n)\s*\d{1,2}[ \t]+(?=[“\"'‘가-힣])", seg))
+    if paren > circ and paren >= plain:
         return f"({n})"
+    if plain > circ and plain > paren:
+        return f"{n} "
+    # "1." 만 쓰는 조(①·(1)·"1 " 항이 없음) — 그 "1." 이 항이다(2026-12-23 숏폼 계약: 제3조 1.~3. 뒤 새 항이 "⑤" 로 찍힘)
+    dot = len(re.findall(r"(?:^|\n)\s*\d{1,2}\s*\.(?=\s|$)", seg))
+    if dot and not circ and not paren and not plain:
+        return f"{n}. "
     return f"{paragraph_marker(n)} "
 
 
@@ -399,8 +463,10 @@ def check_revision_set(
     contract_text: str,
     ours: list[str] | None = None,
     theirs: list[str] | None = None,
+    request_text: str = "",
 ) -> dict[str, Any]:
-    """제자리에서 위치·번호를 정리하고, 검증 실패 항목은 자동 적용을 보류한다."""
+    """제자리에서 위치·번호를 정리하고, 검증 실패 항목은 자동 적용을 보류한다.
+    request_text: 사업부 요청·답변(우리 본점 주소 등 판단 근거)."""
     report: dict[str, Any] = {"relocated": [], "renumbered": [], "held": [], "reference_errors": [],
                               "status": "", "detail": ""}
     articles = set((getattr(clause_index, "articles", None) or {}).keys())
@@ -440,7 +506,7 @@ def check_revision_set(
         loc = str(ri.get("edit_location") or "")
         # 수정 문구가 스스로 새 조 머리글("제28조 (특약) …")이면 다른 조의 항으로 옮기지 않는다(2026-12-16 실측: 특약 조가
         # 제24조 ⑥ 으로 옮겨져 "없는 조 참조" 로 보류됨)
-        own_head = re.match(r"\s*제\s*(\d+)\s*조\s*[(（\[]", str(ri.get("replacement_text") or ""))
+        own_head = re.match(_RX_OWN_HEAD, str(ri.get("replacement_text") or ""))
         if _is_fallback(loc) and not (own_head and _RX_NEW_ART_AFTER.match(loc)):
             fallback.append((cr, ri))
             continue
@@ -500,6 +566,9 @@ def check_revision_set(
         ri["edit_location"] = f"제{nxt - 1}조 뒤에 제{num}조 신설"
         ri["edit_type"] = EDIT_NEW_CLAUSE
         ri["new_article"] = num
+        for _f in ("replacement_text", "final_clause_text"):
+            if ri.get(_f):
+                ri[_f] = _renumber_head(str(ri[_f]), num)
         created.add(num)
         if was != ri["edit_location"]:
             report["renumbered"].append({"clause_id": str(cr.get("clause_id") or ""), "from": was,
@@ -508,7 +577,7 @@ def check_revision_set(
     created |= {k for k in used_articles}
     # 수정 문구가 조 머리글("제10조(갱신 …)")로 시작하면 그 조를 새로 만드는 것이다 — 그 번호를 참조해도 된다(2026-12-04 시뮬)
     for _cr, _ri in edits:
-        _m = re.match(r"\s*제\s*(\d+)\s*조(?:\s*의\s*\d+)?\s*[(（]", str(_ri.get("replacement_text") or _ri.get("final_clause_text") or ""))
+        _m = _RX_OWN_HEAD.match(str(_ri.get("replacement_text") or _ri.get("final_clause_text") or ""))
         if _m:
             created.add(_m.group(1))
 
@@ -527,6 +596,12 @@ def check_revision_set(
         if str(cr.get("compliance_basis") or "").strip():
             # 법령 준수를 위해 우리 권리를 좁히는 수정(원칙 8) — 기존 보호가 줄어드는 것이 의도다
             _sync_practical_position(cr, ri)
+            continue
+        why = _worse_for_us(target, repl, ours, theirs, evidence=contract_text + "\n" + request_text)
+        if why:
+            # 원안보다 우리에게 나빠지는 수정은 내보내지 않는다(2026-12-21 실측: "갑의 관할 법원" → 서울중앙지방법원 전속,
+            # 청구 근거가 없던 상대방에게 실비·예비비 청구권을 새로 만듦)
+            _hold(cr, ri, why, report)
             continue
         lost = _protective_loss(target, repl, ours, theirs)
         kept_ratio = _retention(target, repl)
@@ -630,6 +705,8 @@ def check_revision_set(
             if a not in articles and a not in created:
                 errors.append(f"없는 조 참조: 제{a}조")
         stripped = _RX_ART_PARA.sub("", repl_chk)
+        # "제4조의 2 제5항" — 가지 조의 항도 조가 붙은 참조다(2026-12-23 숏폼 계약: '조 없이 제5항' 으로 보류됨)
+        stripped = re.sub(r"제\s*\d+\s*조\s*의\s*\d+\s*제\s*\d+\s*항", "", stripped)
         if re.search(r"별\s*지", str(ri.get("edit_location") or "")) or re.match(r"\s*\[?\s*별\s*지", repl):
             # 별지 서식(확약서 등) 안의 "제4항" 은 그 서식의 항목 번호다(2026-12-18)
             stripped = ""
@@ -638,8 +715,9 @@ def check_revision_set(
             if not home:
                 # 조 머리글("제22조의2[…]")로 시작하는 신설 조 안의 '제1항' 은 그 조의 항이다(법문 관례) — 그 조에 실제로
                 # 그 번호의 항이 있으면 참조 오류가 아니다(2026-12-10: 임차인 해지권 신설이 '참조 불명확' 으로 보류)
-                _own = re.findall(r"(?:^|\n)\s*(?:[(（](\d{1,2})[)）]|([①-⑳]))", repl)
-                _nums = {int(a_) if a_ else "①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳".index(b_) + 1 for a_, b_ in _own}
+                # "1." 로 항을 매긴 신설 조도 같다(2026-12-23 숏폼 계약: 크리에이터 확약서 조의 "제5항" 이 보류됨)
+                _own = re.findall(r"(?:^|\n)\s*(?:[(（](\d{1,2})[)）]|([①-⑳])|(\d{1,2})\s*\.(?=\s))", repl)
+                _nums = {int(a_ or c_) if (a_ or c_) else "①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳".index(b_) + 1 for a_, b_, c_ in _own}
                 if re.match(r"\s*제\s*\d+\s*조", repl) and int(p) in _nums:
                     continue
                 errors.append(f"참조 불명확: 조 없이 '제{p}항' (신설 조 안에서 어느 조의 항인지 알 수 없음)")
